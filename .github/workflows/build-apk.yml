@@ -15,7 +15,15 @@ jobs:
         with:
           path: ~/airpic-signing
           key: airpic-debug-key-v1
-      - run: chmod +x gradlew && ./gradlew :app:testDebugUnitTest :app:assembleDebug
+      - name: Test and build
+        shell: bash
+        run: |
+          chmod +x gradlew
+          # Surface compiler errors as annotations so they are readable without the full log.
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee build.log || {
+            grep -E '^(e:|FAILED|.*error:)|FAILED$' build.log | head -10 | while read -r line; do echo "::error::$line"; done
+            exit 1
+          }
       - name: Sign with the same key every build, so updates install over the app
         run: |
           KS="$HOME/airpic-signing/debug.jks"
