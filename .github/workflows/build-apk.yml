@@ -1,5 +1,7 @@
 name: Build APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,3 +16,10 @@ jobs:
         with:
           name: AirPic-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Save APK to a temporary branch
+        if: github.ref_name == 'timer-and-burst'
+        run: |
+          mkdir /tmp/apk && cp app/build/outputs/apk/debug/app-debug.apk /tmp/apk/AirPic.apk
+          cd /tmp/apk && git init -q && git add AirPic.apk
+          git -c user.name=apk-bot -c user.email=apk-bot@users.noreply.github.com commit -qm "Temporary APK"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD:refs/heads/apk-temp
