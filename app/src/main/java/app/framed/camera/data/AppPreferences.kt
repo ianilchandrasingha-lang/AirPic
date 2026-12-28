@@ -26,6 +26,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean("haptics_enabled", true)
         set(value) = prefs.edit().putBoolean("haptics_enabled", value).apply()
 
+    var timerSeconds: Int
+        get() = prefs.getInt("timer_seconds", 0)
+        set(value) = prefs.edit().putInt("timer_seconds", value).apply()
+
+    var burstCount: Int
+        get() = prefs.getInt("burst_count", 1)
+        set(value) = prefs.edit().putInt("burst_count", value).apply()
+
     var autoCatchBestShot: Boolean
         get() = prefs.getBoolean("auto_catch_best_shot", false)
         set(value) = prefs.edit().putBoolean("auto_catch_best_shot", value).apply()

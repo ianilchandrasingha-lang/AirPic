@@ -130,6 +130,12 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import app.framed.camera.camera.CapturedPhotoResult
 
 private val VideoYellow = Color(0xFFF0CA52)
 private val VideoGreen = Color(0xFF34C759)
@@ -175,6 +181,14 @@ fun CameraScreen(
     var focusIndicator by remember { mutableStateOf<Offset?>(null) }
     var shutterFlashAlpha by remember { mutableFloatStateOf(0f) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+
+    // Self-timer and burst
+    var timerSeconds by remember { mutableStateOf(viewModel.prefs.timerSeconds) }
+    var burstCount by remember { mutableStateOf(viewModel.prefs.burstCount) }
+    var countdown by remember { mutableStateOf<Int?>(null) }
+    var burstProgress by remember { mutableStateOf<String?>(null) }
+    var stopBurst by remember { mutableStateOf(false) }
+    var sequenceJob by remember { mutableStateOf<Job?>(null) }
 
     // Panorama recording buffers
     val panoFrames = remember { mutableListOf<ByteArray>() }
@@ -252,6 +266,59 @@ fun CameraScreen(
                 }
             }
         }
+    }
+
+    suspend fun takeBurst(total: Int) {
+        val ui = viewModel.cameraUi.value
+        val lookId = if (tracking.isActive) tracking.suggestedLookId else "clean"
+        val zoom = currentZoomState
+        val crop = viewModel.currentAutoCrop(zoom)
+        var saved = 0
+        stopBurst = false
+        viewModel.setCapturing(true)
+        try {
+            for (shot in 1..total) {
+                if (stopBurst) break
+                burstProgress = "Burst $shot/$total · Tap shutter to stop"
+                shutterFlashAlpha = 0.72f
+                val dng = if (ui.rawEnabled && caps.supportsRaw) viewModel.repo.allocateRawDngFile() else null
+                val captured = suspendCancellableCoroutine<Result<CapturedPhotoResult>> { cont ->
+                    controller.capturePhoto(dng) { if (cont.isActive) cont.resume(it) }
+                }.getOrThrow()
+                viewModel.repo.saveCapturedPhoto(
+                    jpegBytes = captured.jpegBytes,
+                    dngFile = captured.dngFile,
+                    exif = captured.exif,
+                    aspectRatio = ui.aspectRatio,
+                    isFrontCamera = captured.isFrontCamera,
+                    initialLookId = lookId,
+                    autoCropNormBox = crop,
+                    captureZoom = zoom,
+                    frameEnabled = ui.frameEnabled,
+                    outputSize = ui.outputSize,
+                )
+                saved = shot
+                shutterFlashAlpha = 0f
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(context, "Burst stopped by an error", android.widget.Toast.LENGTH_SHORT).show()
+        } finally {
+            burstProgress = null
+            shutterFlashAlpha = 0f
+            viewModel.setCapturing(false)
+            if (saved > 0) {
+                android.widget.Toast.makeText(context, "Saved $saved shots to Library", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun cancelSequence() {
+        sequenceJob?.cancel()
+        sequenceJob = null
+        countdown = null
+        burstProgress = null
     }
 
     fun stopAndStitchPanorama() {
@@ -361,6 +428,39 @@ fun CameraScreen(
         )
     }
 
+    fun onShutter() {
+        if (sequenceJob?.isActive == true) {
+            // Let an in-flight burst frame finish; a countdown can be cancelled at once.
+            if (burstProgress != null) stopBurst = true else cancelSequence()
+            return
+        }
+        if (uiState.isPanoramaMode) {
+            togglePanoramaCapture()
+            return
+        }
+        if (!hasCameraPermission || uiState.isCapturing) return
+        sequenceJob = scope.launch {
+            try {
+                for (second in timerSeconds downTo 1) {
+                    countdown = second
+                    if (viewModel.prefs.hapticsEnabled) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    delay(1000L)
+                }
+            } finally {
+                countdown = null
+            }
+            val ui = viewModel.cameraUi.value
+            when {
+                ui.isPanoramaMode -> Unit // Mode changed during the countdown.
+                ui.isNightMode -> performNightModeCapture()
+                burstCount > 1 -> takeBurst(burstCount)
+                else -> performBestShotCapture()
+            }
+        }
+    }
+
     fun launchProShot() {
         if (!hasCameraPermission || uiState.isRunningProShot || uiState.isCapturing) return
         if (viewModel.prefs.hapticsEnabled) {
@@ -421,11 +521,11 @@ fun CameraScreen(
         }
         wasAligned = tracking.isAligned
 
-        if (uiState.autoCatchBestShot && uiState.isAutoModeOn && tracking.isAligned && !uiState.isCapturing) {
+        if (uiState.autoCatchBestShot && uiState.isAutoModeOn && tracking.isAligned && !uiState.isCapturing && sequenceJob?.isActive != true) {
             val now = System.currentTimeMillis()
             if (now - lastAutoCatchMs > 3000L) {
                 delay(420L) // Brief hold-steady settle before auto-catching peak sharp shot
-                if (viewModel.tracking.value.isAligned && viewModel.cameraUi.value.isAutoModeOn && !viewModel.cameraUi.value.isCapturing) {
+                if (viewModel.tracking.value.isAligned && viewModel.cameraUi.value.isAutoModeOn && !viewModel.cameraUi.value.isCapturing && sequenceJob?.isActive != true) {
                     lastAutoCatchMs = System.currentTimeMillis()
                     if (uiState.isNightMode) performNightModeCapture() else performBestShotCapture()
                 }
@@ -445,6 +545,7 @@ fun CameraScreen(
                     }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    cancelSequence()
                     viewModel.onCameraStopped()
                     orientationTracker.stop()
                     controller.stop()
@@ -692,6 +793,26 @@ fun CameraScreen(
                             )
                         }
                         DropdownMenuItem(
+                            text = {
+                                Text(if (timerSeconds == 0) "Timer: Off" else "Timer: ${timerSeconds}s",
+                                    color = if (timerSeconds == 0) Color.White else VideoYellow, fontSize = 13.sp)
+                            },
+                            onClick = {
+                                timerSeconds = when (timerSeconds) { 0 -> 3; 3 -> 10; else -> 0 }
+                                viewModel.prefs.timerSeconds = timerSeconds
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (burstCount == 1) "Burst: Off" else "Burst: $burstCount shots",
+                                    color = if (burstCount == 1) Color.White else VideoYellow, fontSize = 13.sp)
+                            },
+                            onClick = {
+                                burstCount = when (burstCount) { 1 -> 5; 5 -> 10; else -> 1 }
+                                viewModel.prefs.burstCount = burstCount
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text("Grid: ${uiState.gridMode.label}", color = Color.White, fontSize = 13.sp) },
                             onClick = {
                                 viewModel.cycleGridMode()
@@ -712,6 +833,20 @@ fun CameraScreen(
 
         // Fit the sensor preview without clipping the edges that the scan can select.
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            val overlayText = countdown?.toString() ?: burstProgress
+            if (overlayText != null) {
+                Text(
+                    text = overlayText,
+                    color = Color.White,
+                    fontSize = if (countdown != null) 96.sp else 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .zIndex(10f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+            }
             Box(
                 modifier = Modifier
                     .aspectRatio(caps.previewSize.height.toFloat() / caps.previewSize.width)
@@ -1573,14 +1708,8 @@ fun CameraScreen(
                     isRecordingPano = uiState.isRecordingPanorama,
                     isNightMode = uiState.isNightMode,
                     isCapturing = uiState.isCapturing || uiState.isRunningProShot || uiState.isStitchingPanorama,
-                    enabled = hasCameraPermission && cameraReady && !uiState.isCapturing && !uiState.isRunningProShot && !uiState.isStitchingPanorama,
-                    onClick = {
-                        when {
-                            uiState.isPanoramaMode -> togglePanoramaCapture()
-                            uiState.isNightMode -> performNightModeCapture()
-                            else -> performBestShotCapture()
-                        }
-                    },
+                    enabled = burstProgress != null || (hasCameraPermission && cameraReady && !uiState.isCapturing && !uiState.isRunningProShot && !uiState.isStitchingPanorama),
+                    onClick = { onShutter() },
                 )
 
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
