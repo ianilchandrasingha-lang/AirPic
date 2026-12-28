@@ -1,69 +1,80 @@
 package app.framed.camera.ui.library
 
-import app.framed.camera.ui.theme.liquidGlass
-import app.framed.camera.ui.theme.Glass
-import androidx.compose.foundation.BorderStroke
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.framed.camera.FramedViewModel
 import app.framed.camera.data.PhotoProject
-import app.framed.camera.presets.FilmLookCatalog
 import app.framed.camera.ui.theme.FramedColors
-import app.framed.camera.ui.theme.FramedMono
+import app.framed.camera.ui.theme.Glass
+import app.framed.camera.ui.theme.liquidGlass
 import coil.compose.AsyncImage
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
-private enum class LibraryFilter(val label: String) {
-    ALL("All Rolls"),
-    EDITED("Developed"),
-    RAW("RAW DNG"),
+private fun dayLabel(epochMs: Long): String {
+    val day = Calendar.getInstance().apply { timeInMillis = epochMs }
+    val now = Calendar.getInstance()
+    fun same(a: Calendar, b: Calendar) =
+        a[Calendar.YEAR] == b[Calendar.YEAR] && a[Calendar.DAY_OF_YEAR] == b[Calendar.DAY_OF_YEAR]
+    if (same(day, now)) return "Today"
+    now.add(Calendar.DAY_OF_YEAR, -1)
+    if (same(day, now)) return "Yesterday"
+    return SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(Date(epochMs))
 }
+
+private fun imageFile(project: PhotoProject): File =
+    File(project.thumbnailPath).takeIf { it.exists() } ?: File(project.originalPath)
 
 @Composable
 fun LibraryScreen(
@@ -71,267 +82,391 @@ fun LibraryScreen(
     onBackToCamera: () -> Unit,
     onImportPhoto: () -> Unit,
 ) {
-    val allProjects by viewModel.projects.collectAsState()
-    var filter by remember { mutableStateOf(LibraryFilter.ALL) }
-    var deleteCandidate by remember { mutableStateOf<PhotoProject?>(null) }
+    val state = viewModel.library
+    val projects by viewModel.projects.collectAsState()
+    var deleteIds by remember { mutableStateOf<Set<String>?>(null) }
+    val context = LocalContext.current
+    val view = LocalView.current
 
-    val filtered = remember(allProjects, filter) {
-        when (filter) {
-            LibraryFilter.ALL -> allProjects
-            LibraryFilter.EDITED -> allProjects.filter { it.isEdited }
-            LibraryFilter.RAW -> allProjects.filter { it.rawDngPath != null }
+    val shown = remember(projects, state.filter, state.favourites) {
+        projects.filter {
+            when (state.filter) {
+                LibraryFilter.ALL -> true
+                LibraryFilter.FAVOURITES -> it.id in state.favourites
+                LibraryFilter.IMPORTED -> it.isImported
+                LibraryFilter.RAW -> it.rawDngPath != null
+            }
+        }.sortedByDescending { it.createdAtEpochMs }
+    }
+    val selection = shown.filter { it.id in state.selected }
+    val selecting = state.selected.isNotEmpty()
+
+    BackHandler(enabled = state.viewerId != null || selecting) {
+        if (state.viewerId != null) state.viewerId = null else state.selected = emptySet()
+    }
+    LaunchedEffect(state.shareIntent) {
+        state.shareIntent?.let {
+            state.shareIntent = null
+            context.startActivity(it)
         }
     }
+    LaunchedEffect(state.message) {
+        state.message?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+            state.message = null
+        }
+    }
+    DisposableEffect(state.progress != null) {
+        view.keepScreenOn = state.progress != null
+        onDispose { view.keepScreenOn = false }
+    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Glass.Backdrop)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        // ── HEADER ──
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBackToCamera) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Camera", tint = FramedColors.Alabaster)
-                }
-                Column {
-                    Text("Library", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "${allProjects.size} photos",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = FramedColors.MutedAsh,
-                    )
-                }
-            }
-
-            Surface(
-                onClick = onImportPhoto,
-                shape = RoundedCornerShape(16.dp),
-                color = FramedColors.TungstenAmber,
-                modifier = Modifier.padding(end = 6.dp),
-            ) {
+    Box(Modifier.fillMaxSize().background(Glass.Backdrop)) {
+        val viewerIndex = shown.indexOfFirst { it.id == state.viewerId }
+        if (viewerIndex >= 0) {
+            PhotoViewer(state, shown, viewerIndex, { viewModel.openEditor(it) }) { deleteIds = setOf(it) }
+        } else {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Import", tint = FramedColors.Obsidian, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Import", style = MaterialTheme.typography.labelSmall, color = FramedColors.Obsidian, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        // ── FILTER CHIPS ──
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            LibraryFilter.entries.forEach { f ->
-                val sel = filter == f
-                Surface(
-                    onClick = { filter = f },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (sel) FramedColors.Alabaster else FramedColors.DarkroomSurface,
-                    border = BorderStroke(1.dp, if (sel) FramedColors.Alabaster else FramedColors.HairlineBorder),
-                ) {
-                    Text(
-                        text = f.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (sel) FramedColors.Obsidian else FramedColors.WarmGray,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-            }
-        }
-
-        // ── CONTACT SHEET GRID ──
-        if (filtered.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Rounded.CameraAlt,
-                        contentDescription = null,
-                        tint = FramedColors.MutedAsh,
-                        modifier = Modifier.size(44.dp),
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "No photos yet",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = FramedColors.Alabaster,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Shoot with Framed's camera or import any photo to develop it non-destructively in the Film Lab.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = FramedColors.WarmGray,
-                    )
-                    Spacer(Modifier.height(18.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Surface(
-                            onClick = onBackToCamera,
-                            shape = RoundedCornerShape(16.dp),
-                            color = FramedColors.TungstenAmber,
-                        ) {
-                            Text(
-                                "Open Camera",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = FramedColors.Obsidian,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            )
+                    if (selecting) {
+                        RoundButton(Icons.Rounded.Close, "Cancel selection") { state.selected = emptySet() }
+                    } else {
+                        RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Camera", onClick = onBackToCamera)
+                    }
+                    Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                        Text(
+                            if (selecting) "${selection.size} selected" else "Library",
+                            color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (shown.size == 1) "1 photo" else "${shown.size} photos",
+                            color = FramedColors.WarmGray, fontSize = 12.sp,
+                        )
+                    }
+                    if (selecting) {
+                        RoundButton(Icons.Rounded.SelectAll, "Select all") {
+                            state.selected = shown.map { it.id }.toSet()
                         }
-                        Surface(
-                            onClick = onImportPhoto,
-                            shape = RoundedCornerShape(16.dp),
-                            color = FramedColors.ElevatedSurface,
-                            border = BorderStroke(1.dp, FramedColors.HairlineBorder),
-                        ) {
-                            Text(
-                                "Import Photo",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = FramedColors.Alabaster,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            )
-                        }
+                    } else {
+                        RoundButton(Icons.Rounded.GridView, "Change grid size") { state.toggleColumns() }
+                        RoundButton(Icons.Rounded.AddPhotoAlternate, "Import", onClick = onImportPhoto)
                     }
                 }
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                itemsIndexed(filtered, key = { _, item -> item.id }) { index, project ->
-                    val frameNumber = "%02dA".format(filtered.size - index)
-                    val presetCode = FilmLookCatalog.byId(project.recipe.filmLookId).code
 
-                    Column(
-                        modifier = Modifier
-                            .liquidGlass(RoundedCornerShape(20.dp))
-                            .clickable { viewModel.openEditor(project.id) }
-                            .padding(5.dp),
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LibraryFilter.entries.forEach { filter ->
+                        val active = state.filter == filter
+                        Text(
+                            filter.label,
+                            color = if (active) Color.Black else Color.White,
+                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .liquidGlass(CircleShape, tint = if (active) FramedColors.TungstenAmber else null)
+                                .clickable {
+                                    state.filter = filter
+                                    state.selected = emptySet()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
+                if (shown.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text(
+                            if (state.filter == LibraryFilter.ALL) "No photos yet" else "Nothing here yet",
+                            color = FramedColors.WarmGray, fontSize = 15.sp,
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(state.columns),
+                        state = state.grid,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     ) {
-                        // Top film strip frame number
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "▸ $frameNumber",
-                                fontFamily = FramedMono,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = FramedColors.TungstenAmber,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete",
-                                tint = FramedColors.MutedAsh,
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clickable { deleteCandidate = project },
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(0.8f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.Black),
-                        ) {
-                            val displayFile = File(project.thumbnailPath).takeIf { it.exists() }
-                                ?: File(project.originalPath)
-                            AsyncImage(
-                                model = displayFile,
-                                contentDescription = "Frame $frameNumber",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                if (project.rawDngPath != null) {
-                                    TinyBadge("RAW", FramedColors.TungstenAmber, FramedColors.Obsidian)
-                                }
-                                if (project.isEdited) {
-                                    TinyBadge(presetCode, Color.Black.copy(alpha = 0.72f), FramedColors.Alabaster)
-                                }
+                        shown.groupBy { dayLabel(it.createdAtEpochMs) }.forEach { (day, photos) ->
+                            item(key = "day-$day", span = { GridItemSpan(maxLineSpan) }) {
+                                Text(
+                                    day, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 14.dp, top = 14.dp, bottom = 8.dp),
+                                )
+                            }
+                            items(photos, key = { it.id }) { photo ->
+                                Thumbnail(
+                                    photo,
+                                    favourite = photo.id in state.favourites,
+                                    selecting = selecting,
+                                    selected = photo.id in state.selected,
+                                    onClick = {
+                                        if (selecting) state.toggleSelected(photo.id) else state.viewerId = photo.id
+                                    },
+                                    onLongClick = { state.toggleSelected(photo.id) },
+                                )
                             }
                         }
                     }
                 }
+
+                if (selecting) {
+                    val allFavourite = selection.all { it.id in state.favourites }
+                    ActionBar {
+                        Action(Icons.Rounded.IosShare, "Share") { state.share(selection) }
+                        Action(Icons.Rounded.Download, "Save") { state.saveToGallery(selection) }
+                        Action(
+                            if (allFavourite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            "Favourite",
+                        ) { state.setFavourite(selection.map { it.id }.toSet(), !allFavourite) }
+                        Action(Icons.Rounded.DeleteOutline, "Delete", FramedColors.FilmCrimson) {
+                            deleteIds = selection.map { it.id }.toSet()
+                        }
+                    }
+                }
+            }
+        }
+
+        state.progress?.let { label ->
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .liquidGlass(CircleShape, tint = Color(0xCC101014))
+                    .clickable { state.cancel() }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
+                Text("$label · Tap to cancel", color = Color.White, fontSize = 13.sp)
             }
         }
     }
 
-    deleteCandidate?.let { candidate ->
+    deleteIds?.let { ids ->
         AlertDialog(
-            onDismissRequest = { deleteCandidate = null },
+            onDismissRequest = { deleteIds = null },
             containerColor = FramedColors.ElevatedSurface,
             titleContentColor = FramedColors.Alabaster,
             textContentColor = FramedColors.WarmGray,
-            title = { Text("Delete exposure?") },
-            text = { Text("This removes the original master and non-destructive edit recipe from Framed's library. Any prints already saved to your gallery remain untouched.") },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text(if (ids.size == 1) "Delete photo?" else "Delete ${ids.size} photos?") },
+            text = { Text("This can't be undone. Copies already saved to your gallery are kept.") },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.deleteProject(candidate.id)
-                        deleteCandidate = null
-                    },
-                ) {
-                    Text("Delete", color = FramedColors.FilmCrimson, fontWeight = FontWeight.Bold)
-                }
+                TextButton(onClick = {
+                    state.delete(ids)
+                    deleteIds = null
+                }) { Text("Delete", color = FramedColors.FilmCrimson, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteCandidate = null }) {
-                    Text("Cancel", color = FramedColors.Alabaster)
-                }
+                TextButton(onClick = { deleteIds = null }) { Text("Cancel", color = Color.White) }
             },
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TinyBadge(text: String, bg: Color, fg: Color) {
+private fun Thumbnail(
+    photo: PhotoProject,
+    favourite: Boolean,
+    selecting: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
     Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(3.dp))
-            .background(bg)
-            .padding(horizontal = 4.dp, vertical = 1.dp),
+        Modifier.aspectRatio(1f).background(Color(0xFF1C1C1E))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
-        Text(
-            text = text,
-            fontFamily = FramedMono,
-            fontSize = 8.sp,
-            fontWeight = FontWeight.Bold,
-            color = fg,
+        AsyncImage(
+            model = imageFile(photo),
+            contentDescription = "Photo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().alpha(if (selected) 0.55f else 1f),
         )
+        if (favourite) {
+            Icon(
+                Icons.Rounded.Favorite, "Favourite", tint = Color.White,
+                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).size(14.dp),
+            )
+        }
+        if (photo.rawDngPath != null) {
+            Text(
+                "RAW", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
+                    .clip(RoundedCornerShape(4.dp)).background(Color(0x99000000)).padding(horizontal = 4.dp),
+            )
+        }
+        if (selecting) {
+            Icon(
+                if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                if (selected) "Selected" else "Not selected",
+                tint = if (selected) FramedColors.TungstenAmber else Color.White,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotoViewer(
+    state: LibraryState,
+    photos: List<PhotoProject>,
+    startIndex: Int,
+    onEdit: (String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val pager = rememberPagerState(initialPage = startIndex) { photos.size }
+    var zoomed by remember { mutableStateOf(false) }
+    val photo = photos.getOrNull(pager.currentPage) ?: photos.last()
+
+    LaunchedEffect(pager.settledPage) {
+        zoomed = false
+        photos.getOrNull(pager.settledPage)?.let { state.viewerId = it.id }
+    }
+
+    Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Library") { state.viewerId = null }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(dayLabel(photo.createdAtEpochMs), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(photo.createdAtEpochMs)) +
+                        "  ·  ${pager.currentPage + 1} of ${photos.size}",
+                    color = FramedColors.WarmGray, fontSize = 11.sp,
+                )
+            }
+            Spacer(Modifier.size(42.dp))
+        }
+
+        HorizontalPager(
+            state = pager,
+            userScrollEnabled = !zoomed,
+            key = { photos[it].id },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) { page ->
+            ZoomablePhoto(photos[page], active = page == pager.currentPage) { zoomed = it }
+        }
+
+        val favourite = photo.id in state.favourites
+        ActionBar {
+            Action(Icons.Rounded.IosShare, "Share") { state.share(listOf(photo)) }
+            Action(Icons.Rounded.Download, "Save") { state.saveToGallery(listOf(photo)) }
+            Action(
+                if (favourite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                "Favourite",
+                if (favourite) FramedColors.TungstenAmber else Color.White,
+            ) { state.setFavourite(setOf(photo.id), !favourite) }
+            Action(Icons.Rounded.Tune, "Edit") { onEdit(photo.id) }
+            Action(Icons.Rounded.DeleteOutline, "Delete", FramedColors.FilmCrimson) { onDelete(photo.id) }
+        }
+    }
+}
+
+/** Pinch or double-tap to zoom. One-finger swipes are left to the pager until zoomed in. */
+@Composable
+private fun ZoomablePhoto(photo: PhotoProject, active: Boolean, onZoomChange: (Boolean) -> Unit) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var rendered by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(photo.id, photo.recipe) {
+        rendered = try {
+            renderViewerImage(photo)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null // Keep showing the thumbnail.
+        }
+    }
+    LaunchedEffect(active) {
+        if (!active) {
+            scale = 1f
+            offset = Offset.Zero
+        }
+    }
+
+    fun apply(nextScale: Float, pan: Offset, width: Int, height: Int) {
+        scale = nextScale.coerceIn(1f, 5f)
+        val maxX = width * (scale - 1f) / 2f
+        val maxY = height * (scale - 1f) / 2f
+        offset = if (scale == 1f) Offset.Zero else Offset(
+            (offset.x + pan.x).coerceIn(-maxX, maxX),
+            (offset.y + pan.y).coerceIn(-maxY, maxY),
+        )
+        onZoomChange(scale > 1f)
+    }
+
+    val modifier = Modifier.fillMaxSize().graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+        translationX = offset.x
+        translationY = offset.y
+    }
+    Box(
+        Modifier.fillMaxSize().clipToBounds()
+            .pointerInput(photo.id) {
+                detectTapGestures(onDoubleTap = {
+                    apply(if (scale > 1f) 1f else 2.5f, Offset.Zero, size.width, size.height)
+                })
+            }
+            .pointerInput(photo.id) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val fingers = event.changes.count { it.pressed }
+                        if (fingers > 1 || scale > 1f) {
+                            apply(scale * event.calculateZoom(), event.calculatePan(), size.width, size.height)
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+    ) {
+        val bitmap = rendered
+        if (bitmap != null) {
+            Image(bitmap.asImageBitmap(), "Photo", modifier = modifier, contentScale = ContentScale.Fit)
+        } else {
+            AsyncImage(model = imageFile(photo), contentDescription = "Photo", modifier = modifier, contentScale = ContentScale.Fit)
+        }
+    }
+}
+
+@Composable
+private fun RoundButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(42.dp).liquidGlass(CircleShape)
+            .clickable(onClickLabel = description, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, description, tint = Color.White, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun ActionBar(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(10.dp).liquidGlass(RoundedCornerShape(30.dp)).padding(vertical = 8.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun RowScope.Action(icon: ImageVector, label: String, tint: Color = Color.White, onClick: () -> Unit) {
+    Column(
+        Modifier.weight(1f).clickable(role = Role.Button, onClick = onClick).padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
+        Text(label, color = tint, fontSize = 11.sp)
     }
 }

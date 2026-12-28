@@ -132,6 +132,8 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
 
     // ── Navigation ──
 
+    val library by lazy { app.framed.camera.ui.library.LibraryState(app, repo, viewModelScope) }
+
     fun navigateToCamera() {
         _screen.value = FramedScreen.Camera
     }
