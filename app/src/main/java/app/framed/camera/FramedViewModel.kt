@@ -1,5 +1,6 @@
 package app.framed.camera
 
+import app.framed.camera.ui.library.LibraryState
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
@@ -132,7 +133,7 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
 
     // ── Navigation ──
 
-    val library by lazy { app.framed.camera.ui.library.LibraryState(app, repo, viewModelScope) }
+    val library by lazy { LibraryState(app, repo, viewModelScope) }
 
     fun navigateToCamera() {
         _screen.value = FramedScreen.Camera
