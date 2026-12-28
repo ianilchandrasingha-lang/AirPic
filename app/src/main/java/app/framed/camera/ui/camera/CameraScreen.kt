@@ -149,6 +149,7 @@ fun CameraScreen(
     onImportPhoto: () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -276,10 +277,17 @@ fun CameraScreen(
         var saved = 0
         stopBurst = false
         viewModel.setCapturing(true)
+        view.keepScreenOn = true // A screen timeout would end a long burst.
         try {
             for (shot in 1..total) {
                 if (stopBurst) break
-                burstProgress = "Burst $shot/$total · Tap shutter to stop"
+                // Stop before the phone runs out of space; unlimited bursts can be very large.
+                if (context.filesDir.usableSpace < 500L * 1024 * 1024) {
+                    android.widget.Toast.makeText(context, "Burst stopped: storage is low", android.widget.Toast.LENGTH_LONG).show()
+                    break
+                }
+                val count = if (total == Int.MAX_VALUE) "$shot" else "$shot/$total"
+                burstProgress = "Burst $count · Tap shutter to stop"
                 shutterFlashAlpha = 0.72f
                 val dng = if (ui.rawEnabled && caps.supportsRaw) viewModel.repo.allocateRawDngFile() else null
                 val captured = suspendCancellableCoroutine<Result<CapturedPhotoResult>> { cont ->
@@ -305,6 +313,7 @@ fun CameraScreen(
         } catch (e: Exception) {
             android.widget.Toast.makeText(context, "Burst stopped by an error", android.widget.Toast.LENGTH_SHORT).show()
         } finally {
+            view.keepScreenOn = false
             burstProgress = null
             shutterFlashAlpha = 0f
             viewModel.setCapturing(false)
@@ -804,11 +813,16 @@ fun CameraScreen(
                         )
                         DropdownMenuItem(
                             text = {
-                                Text(if (burstCount == 1) "Burst: Off" else "Burst: $burstCount shots",
+                                Text(
+                                    when (burstCount) {
+                                        1 -> "Burst: Off"
+                                        Int.MAX_VALUE -> "Burst: Unlimited"
+                                        else -> "Burst: $burstCount shots"
+                                    },
                                     color = if (burstCount == 1) Color.White else VideoYellow, fontSize = 13.sp)
                             },
                             onClick = {
-                                burstCount = when (burstCount) { 1 -> 5; 5 -> 10; else -> 1 }
+                                burstCount = when (burstCount) { 1 -> 5; 5 -> 10; 10 -> Int.MAX_VALUE; else -> 1 }
                                 viewModel.prefs.burstCount = burstCount
                             },
                         )

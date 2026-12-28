@@ -11,7 +11,21 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: actions/cache@v4
+        with:
+          path: ~/airpic-signing
+          key: airpic-debug-key-v1
       - run: chmod +x gradlew && ./gradlew :app:testDebugUnitTest :app:assembleDebug
+      - name: Sign with the same key every build, so updates install over the app
+        run: |
+          KS="$HOME/airpic-signing/debug.jks"
+          if [ ! -f "$KS" ]; then
+            mkdir -p "$HOME/airpic-signing"
+            keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias airpic -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AirPic Debug"
+          fi
+          SIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$SIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android app/build/outputs/apk/debug/app-debug.apk
+          "$SIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: AirPic-debug-apk
