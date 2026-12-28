@@ -1,5 +1,14 @@
 package app.framed.camera.ui.camera
 
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.RawOn
+import androidx.compose.material.icons.rounded.MotionPhotosAuto
+import androidx.compose.material.icons.rounded.FilterFrames
+import androidx.compose.material.icons.rounded.Grid3x3
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.BurstMode
+import app.framed.camera.ui.theme.liquidGlass
+import app.framed.camera.ui.theme.Glass
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.view.TextureView
@@ -137,9 +146,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import app.framed.camera.camera.CapturedPhotoResult
 
-private val VideoYellow = Color(0xFFF0CA52)
-private val VideoGreen = Color(0xFF34C759)
-private val VideoGlass = Color(0xC618181A)
+private val VideoYellow = Color(0xFFFFD60A)
+private val VideoGreen = Color(0xFF30D158)
+private val VideoGlass = Color(0x99141418)
 
 @Composable
 fun CameraScreen(
@@ -181,7 +190,7 @@ fun CameraScreen(
 
     var focusIndicator by remember { mutableStateOf<Offset?>(null) }
     var shutterFlashAlpha by remember { mutableFloatStateOf(0f) }
-    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(false) }
 
     // Self-timer and burst
     var timerSeconds by remember { mutableStateOf(viewModel.prefs.timerSeconds) }
@@ -597,251 +606,95 @@ fun CameraScreen(
         }
     }
 
+    val busy = countdown != null || burstProgress != null || uiState.isCapturing ||
+        uiState.isRunningProShot || uiState.isRecordingPanorama || uiState.isStitchingPanorama
+
+    // 0 = Photo, 1 = Night, 2 = Panorama
+    fun selectMode(mode: Int) {
+        var night = uiState.isNightMode
+        var pano = uiState.isPanoramaMode
+        if (night != (mode == 1)) {
+            night = viewModel.toggleNightMode()
+            if (night) pano = false
+        }
+        if (pano != (mode == 2)) {
+            pano = viewModel.togglePanoramaMode()
+            if (pano) night = false
+        }
+        controller.setNightMode(night)
+        controller.setHighResolution(!night && !pano && uiState.outputSize == PhotoSize.EIGHT_K)
+    }
+
+    fun flipCamera() {
+        val nextFront = !uiState.isFrontCamera
+        viewModel.setFrontCamera(nextFront)
+        currentZoomState = 1f
+        controller.switchCamera(nextFront)
+    }
+
+    fun cycleTimer() {
+        timerSeconds = when (timerSeconds) { 0 -> 3; 3 -> 10; else -> 0 }
+        viewModel.prefs.timerSeconds = timerSeconds
+    }
+
+    fun cycleBurst() {
+        burstCount = when (burstCount) { 1 -> 5; 5 -> 10; 10 -> Int.MAX_VALUE; else -> 1 }
+        viewModel.prefs.burstCount = burstCount
+    }
+
+    androidx.activity.compose.BackHandler(enabled = showControls) { showControls = false }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Glass.Backdrop)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // ── EXACT VIDEO TOP BAR: [□ 3:4 ∨] on left; Flash, Aperture ∨, ••• on right ──
+        // ── TOP BAR ──
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 7.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Left: Minimal aspect ratio selector `[□ 3:4 ∨]` + crisp subtle 4K indicator
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { viewModel.cycleAspectRatio() }
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 13.dp, height = 16.dp)
-                            .border(1.3.dp, Color.White, RoundedCornerShape(2.5.dp)),
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = uiState.aspectRatio.label,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Aspect Ratio",
-                        tint = Color.White.copy(alpha = 0.72f),
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-
-                PhotoSizePicker(uiState.outputSize, !uiState.isCapturing && !uiState.isRunningProShot &&
-                    !uiState.isRecordingPanorama && !uiState.isStitchingPanorama && cameraReady) {
-                    viewModel.stopAutoMode()
-                    viewModel.selectOutputSize(it)
-                    controller.setHighResolution(it == PhotoSize.EIGHT_K && !uiState.isNightMode && !uiState.isPanoramaMode)
-                }
+            val flashIcon = when (uiState.flashMode) {
+                FlashMode.OFF -> Icons.Rounded.FlashOff
+                FlashMode.AUTO -> Icons.Rounded.FlashAuto
+                FlashMode.ON -> Icons.Rounded.FlashOn
+                FlashMode.TORCH -> Icons.Rounded.FlashlightOn
             }
-
-            // Right: Night Mode | Panorama 4K | Flash | Aperture (Manual) | •••
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            GlassCircle(flashIcon, "Flash", active = uiState.flashMode != FlashMode.OFF) {
+                controller.setFlashMode(viewModel.cycleFlashMode())
+            }
+            Box(
+                modifier = Modifier
+                    .height(40.dp)
+                    .liquidGlass(CircleShape)
+                    .clickable(enabled = !busy) { viewModel.cycleAspectRatio() }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                IconButton(
-                    onClick = {
-                        val nextNight = viewModel.toggleNightMode()
-                        controller.setNightMode(nextNight)
-                        controller.setHighResolution(!nextNight && uiState.outputSize == PhotoSize.EIGHT_K)
-                    },
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.NightsStay,
-                        contentDescription = "Night Mode",
-                        tint = if (uiState.isNightMode) VideoYellow else Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        val nextPano = viewModel.togglePanoramaMode()
-                        if (nextPano) controller.setNightMode(false)
-                        controller.setHighResolution(!nextPano && uiState.outputSize == PhotoSize.EIGHT_K)
-                    },
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PanoramaHorizontal,
-                        contentDescription = "${uiState.outputSize.label} Panorama",
-                        tint = if (uiState.isPanoramaMode) VideoYellow else Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        val next = viewModel.cycleFlashMode()
-                        controller.setFlashMode(next)
-                    },
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    val icon = when (uiState.flashMode) {
-                        FlashMode.OFF -> Icons.Rounded.FlashOff
-                        FlashMode.AUTO -> Icons.Rounded.FlashAuto
-                        FlashMode.ON -> Icons.Rounded.FlashOn
-                        FlashMode.TORCH -> Icons.Rounded.FlashlightOn
-                    }
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = "Flash",
-                        tint = if (uiState.flashMode == FlashMode.OFF) Color.White else VideoYellow,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
-
-                // Aperture / Manual exposure dropdown button
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { viewModel.toggleManualControls() }
-                        .padding(horizontal = 2.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Camera,
-                        contentDescription = "Manual Exposure",
-                        tint = if (uiState.showManualControls || uiState.isManualMode) VideoYellow else Color.White,
-                        modifier = Modifier.size(21.dp),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.65f),
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-
-                // Three-dot overflow menu (Your Frame, RAW DNG, Grid, Import, Settings)
-                Box {
-                    IconButton(
-                        onClick = { showOverflowMenu = true },
-                        modifier = Modifier.size(32.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "More Options",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showOverflowMenu,
-                        onDismissRequest = { showOverflowMenu = false },
-                        containerColor = Color(0xFF1C1C1E),
-                    ) {
-                        bestRearSensor?.let { best ->
-                            Text(
-                                "Pro · Camera2 maximum ${best.label()}\n${best.maxOutputSize.width} × ${best.maxOutputSize.height}",
-                                color = VideoYellow, fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = {
-                                Text(if (uiState.frameEnabled) "Use No Frame" else "Use Specs frame",
-                                    color = VideoYellow, fontSize = 13.sp)
-                            },
-                            onClick = {
-                                viewModel.setFrameEnabled(!uiState.frameEnabled)
-                                showOverflowMenu = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Draw Your Frame", color = Color.White, fontSize = 13.sp) },
-                            leadingIcon = { Icon(Icons.Rounded.CropFree, null, tint = VideoYellow, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                showOverflowMenu = false
-                                viewModel.toggleYourFrameDrawing()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Import from Gallery", color = Color.White, fontSize = 13.sp) },
-                            leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null, tint = Color.White, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onImportPhoto()
-                            },
-                        )
-                        if (caps.supportsRaw) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (uiState.rawEnabled) "RAW DNG: ON" else "RAW DNG: OFF",
-                                        color = if (uiState.rawEnabled) VideoYellow else Color.White,
-                                        fontSize = 13.sp,
-                                    )
-                                },
-                                onClick = {
-                                    val next = !uiState.rawEnabled
-                                    viewModel.setRawEnabled(next)
-                                    controller.setRawCaptureEnabled(next)
-                                    showOverflowMenu = false
-                                },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = {
-                                Text(if (timerSeconds == 0) "Timer: Off" else "Timer: ${timerSeconds}s",
-                                    color = if (timerSeconds == 0) Color.White else VideoYellow, fontSize = 13.sp)
-                            },
-                            onClick = {
-                                timerSeconds = when (timerSeconds) { 0 -> 3; 3 -> 10; else -> 0 }
-                                viewModel.prefs.timerSeconds = timerSeconds
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    when (burstCount) {
-                                        1 -> "Burst: Off"
-                                        Int.MAX_VALUE -> "Burst: Unlimited"
-                                        else -> "Burst: $burstCount shots"
-                                    },
-                                    color = if (burstCount == 1) Color.White else VideoYellow, fontSize = 13.sp)
-                            },
-                            onClick = {
-                                burstCount = when (burstCount) { 1 -> 5; 5 -> 10; 10 -> Int.MAX_VALUE; else -> 1 }
-                                viewModel.prefs.burstCount = burstCount
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Grid: ${uiState.gridMode.label}", color = Color.White, fontSize = 13.sp) },
-                            onClick = {
-                                viewModel.cycleGridMode()
-                                showOverflowMenu = false
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Settings & Gemini", color = Color.White, fontSize = 13.sp) },
-                            onClick = {
-                                showOverflowMenu = false
-                                viewModel.navigateToSettings()
-                            },
-                        )
-                    }
-                }
+                Text(uiState.aspectRatio.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            PhotoSizePicker(uiState.outputSize, !busy && cameraReady) {
+                viewModel.stopAutoMode()
+                viewModel.selectOutputSize(it)
+                controller.setHighResolution(it == PhotoSize.EIGHT_K && !uiState.isNightMode && !uiState.isPanoramaMode)
+            }
+            GlassCircle(
+                Icons.Rounded.Timer, "Self-timer",
+                text = if (timerSeconds == 0) null else "${timerSeconds}s",
+                active = timerSeconds != 0, enabled = !busy,
+            ) { cycleTimer() }
+            GlassCircle(
+                Icons.Rounded.BurstMode, "Burst",
+                text = when (burstCount) { 1 -> null; Int.MAX_VALUE -> "∞"; else -> "$burstCount" },
+                active = burstCount != 1, enabled = !busy,
+            ) { cycleBurst() }
+            GlassCircle(Icons.Rounded.Tune, "All controls", active = showControls, enabled = !busy) {
+                showControls = !showControls
             }
         }
 
@@ -1240,6 +1093,7 @@ fun CameraScreen(
                                 onClick = { captureNextPanoramaFrame(orientation.yawDeg) },
                                 shape = RoundedCornerShape(14.dp),
                                 color = VideoGlass,
+                                border = BorderStroke(1.dp, Glass.Rim),
                             ) {
                                 Text(
                                     "+ Add Frame",
@@ -1278,6 +1132,7 @@ fun CameraScreen(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = VideoGlass,
+                        border = BorderStroke(1.dp, Glass.Rim),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = 14.dp),
@@ -1293,6 +1148,7 @@ fun CameraScreen(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = VideoGlass,
+                        border = BorderStroke(1.dp, Glass.Rim),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = 14.dp),
@@ -1316,6 +1172,7 @@ fun CameraScreen(
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = VideoGlass,
+                            border = BorderStroke(1.dp, Glass.Rim),
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 14.dp),
@@ -1379,6 +1236,7 @@ fun CameraScreen(
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = VideoGlass,
+                                border = BorderStroke(1.dp, Glass.Rim),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -1411,6 +1269,7 @@ fun CameraScreen(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = VideoGlass,
+                        border = BorderStroke(1.dp, Glass.Rim),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = 14.dp),
@@ -1436,8 +1295,7 @@ fun CameraScreen(
                         // Frosted pill: .5x  1x  2x  4.5x  9x
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(VideoGlass)
+                                .liquidGlass(CircleShape)
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1523,27 +1381,6 @@ fun CameraScreen(
                                     )
                                 }
                             }
-                        } else {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(VideoGlass)
-                                    .clickable {
-                                        val nextFront = !uiState.isFrontCamera
-                                        viewModel.setFrontCamera(nextFront)
-                                        currentZoomState = 1f
-                                        controller.switchCamera(nextFront)
-                                    },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Cameraswitch,
-                                    contentDescription = "Switch Camera",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
                         }
                     }
                 }
@@ -1555,6 +1392,31 @@ fun CameraScreen(
                             .background(Color.White.copy(alpha = shutterFlashAlpha)),
                     )
                 }
+            }
+
+            if (showControls && !busy) {
+                fun done(action: () -> Unit) { showControls = false; action() }
+                ControlPanel(
+                    tiles = buildList {
+                        add(ControlTile("Timer", if (timerSeconds == 0) "Off" else "${timerSeconds}s", Icons.Rounded.Timer, timerSeconds != 0) { cycleTimer() })
+                        add(ControlTile("Burst", when (burstCount) { 1 -> "Off"; Int.MAX_VALUE -> "Unlimited"; else -> "$burstCount shots" }, Icons.Rounded.BurstMode, burstCount != 1) { cycleBurst() })
+                        add(ControlTile("Grid", uiState.gridMode.label, Icons.Rounded.Grid3x3) { viewModel.cycleGridMode() })
+                        add(ControlTile("Specs frame", if (uiState.frameEnabled) "On" else "Off", Icons.Rounded.FilterFrames, uiState.frameEnabled) { viewModel.setFrameEnabled(!uiState.frameEnabled) })
+                        add(ControlTile("Auto-catch", if (uiState.autoCatchBestShot) "On" else "Off", Icons.Rounded.MotionPhotosAuto, uiState.autoCatchBestShot) { viewModel.toggleAutoCatchBestShot() })
+                        if (caps.supportsRaw) {
+                            add(ControlTile("RAW", if (uiState.rawEnabled) "On" else "Off", Icons.Rounded.RawOn, uiState.rawEnabled) {
+                                val next = !uiState.rawEnabled
+                                viewModel.setRawEnabled(next)
+                                controller.setRawCaptureEnabled(next)
+                            })
+                        }
+                        add(ControlTile("Manual", "Exposure", Icons.Rounded.Camera, uiState.isManualMode) { done { viewModel.toggleManualControls() } })
+                        add(ControlTile("Draw frame", "Your crop", Icons.Rounded.CropFree) { done { viewModel.toggleYourFrameDrawing() } })
+                        add(ControlTile("Import", "Gallery", Icons.Rounded.PhotoLibrary) { done(onImportPhoto) })
+                        add(ControlTile("Settings", bestRearSensor?.label() ?: "Gemini", Icons.Rounded.Settings) { done { viewModel.navigateToSettings() } })
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter).zIndex(20f),
+                )
             }
         }
 
@@ -1615,8 +1477,7 @@ fun CameraScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.Black)
-                .padding(top = 10.dp, bottom = 14.dp),
+                .padding(top = 8.dp, bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Keep the live direction and exposure recommendation visible together.
@@ -1652,14 +1513,14 @@ fun CameraScreen(
                 modifier = Modifier.padding(horizontal = 24.dp),
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
-            val canShoot = hasCameraPermission && cameraReady && !uiState.isCapturing && !uiState.isRunningProShot &&
-                !uiState.isPanoramaMode && !uiState.isStitchingPanorama
+            val canShoot = hasCameraPermission && cameraReady && !busy && !uiState.isPanoramaMode
             val guiding = uiState.isAutoModeOn || tracking.isActive
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 ShotAction(
                     if (guiding) "Cancel" else "Auto",
@@ -1671,32 +1532,36 @@ fun CameraScreen(
                 ShotAction("Pro", Icons.Rounded.WorkspacePremium, canShoot, uiState.isRunningProShot, Modifier.weight(0.9f)) {
                     launchProShot()
                 }
-                ShotAction("Hidden Shot", Icons.Rounded.ImageSearch, canShoot, findingHidden, Modifier.weight(1.45f)) {
+                ShotAction("Hidden", Icons.Rounded.ImageSearch, canShoot, findingHidden, Modifier.weight(1.1f)) {
                     viewModel.clearTracking()
                     performBestShotCapture(overrideLookId = "clean", hiddenShot = true)
+                }
+                ShotAction("Poses", Icons.Rounded.AccessibilityNew, !busy && !uiState.isPanoramaMode,
+                    uiState.showPosePicker || uiState.activePose != null, Modifier.weight(1.1f)) {
+                    viewModel.togglePosePicker()
                 }
             }
 
             Spacer(Modifier.height(10.dp))
+            ModeSelector(
+                labels = listOf("PHOTO", "NIGHT", "PANO"),
+                selected = if (uiState.isNightMode) 1 else if (uiState.isPanoramaMode) 2 else 0,
+                enabled = !busy,
+            ) { selectMode(it) }
+
+            Spacer(Modifier.height(10.dp))
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Left: Gallery / Contact Sheet Thumbnail (balanced width with right button cluster)
                 Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart,
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .liquidGlass(RoundedCornerShape(16.dp))
+                        .clickable { viewModel.navigateToLibrary() },
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1C1C1E))
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
-                            .clickable { viewModel.navigateToLibrary() },
-                        contentAlignment = Alignment.Center,
-                    ) {
                         val latest = projects.firstOrNull()
                         if (latest != null && File(latest.thumbnailPath).exists()) {
                             AsyncImage(
@@ -1713,29 +1578,24 @@ fun CameraScreen(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                    }
                 }
 
-                // Center: Iconic Framed White Shutter Button (morphs into Stop square during Panorama, rings green on Ready!)
                 VideoShutterButton(
                     isReady = tracking.isActive && tracking.isAligned,
                     isRecordingPano = uiState.isRecordingPanorama,
                     isNightMode = uiState.isNightMode,
                     isCapturing = uiState.isCapturing || uiState.isRunningProShot || uiState.isStitchingPanorama,
                     enabled = burstProgress != null || (hasCameraPermission && cameraReady && !uiState.isCapturing && !uiState.isRunningProShot && !uiState.isStitchingPanorama),
-                    onClick = { onShutter() },
+                    onClick = {
+                        showControls = false
+                        onShutter()
+                    },
                 )
 
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
-                    IconButton(onClick = { viewModel.toggleAutoCatchBestShot() }) {
-                        Icon(Icons.Rounded.Timer, "Auto-Catch Best Shot",
-                            tint = if (uiState.autoCatchBestShot) VideoYellow else Color.White)
-                    }
-                    IconButton(onClick = { viewModel.togglePosePicker() }) {
-                        Icon(Icons.Rounded.AccessibilityNew, "Pose Guide",
-                            tint = if (uiState.showPosePicker || uiState.activePose != null) VideoYellow else Color.White)
-                    }
-                }
+                GlassCircle(
+                    Icons.Rounded.Cameraswitch, "Switch camera", size = 52,
+                    enabled = hasCameraPermission && !busy,
+                ) { flipCamera() }
             }
         }
     }
@@ -1756,11 +1616,11 @@ private fun ShotAction(
         else -> Color.Gray
     }
     Surface(
-        modifier = modifier.height(48.dp),
+        modifier = modifier.height(46.dp).liquidGlass(CircleShape, tint = if (active) VideoYellow else null),
         onClick = onClick,
         enabled = enabled,
         shape = CircleShape,
-        color = if (active) VideoYellow else Color(0xFF1C1C1E),
+        color = Color.Transparent,
     ) {
         Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
@@ -1803,7 +1663,7 @@ private fun VideoShutterButton(
         modifier = Modifier
             .size(76.dp)
             .clip(CircleShape)
-            .border(3.dp, ringColor, CircleShape)
+            .border(4.dp, ringColor, CircleShape)
             .padding(5.dp)
             .clickable(enabled = enabled, onClick = onClick),
     ) {
@@ -1847,7 +1707,7 @@ private fun PosePickerDrawer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF111113))
+            .liquidGlass(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
             .padding(vertical = 8.dp),
     ) {
         Row(
@@ -1982,7 +1842,7 @@ private fun ManualControlsDrawer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF111113))
+            .liquidGlass(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

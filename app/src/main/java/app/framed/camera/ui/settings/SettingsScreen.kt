@@ -1,5 +1,7 @@
 package app.framed.camera.ui.settings
 
+import app.framed.camera.ui.theme.Glass
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -55,7 +57,7 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(FramedColors.Obsidian)
+            .background(Glass.Backdrop)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -68,7 +70,7 @@ fun SettingsScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = FramedColors.Alabaster)
             }
-            Text("SETTINGS", style = MaterialTheme.typography.titleMedium, fontFamily = FramedMono)
+            Text("Settings", style = MaterialTheme.typography.titleMedium)
         }
 
         Column(
@@ -80,7 +82,7 @@ fun SettingsScreen(
         ) {
             // 100% Free Banner
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = FramedColors.TungstenAmber.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, FramedColors.TungstenAmber.copy(alpha = 0.55f)),
                 modifier = Modifier.fillMaxWidth(),
@@ -101,7 +103,7 @@ fun SettingsScreen(
             }
 
             // Capture Preferences
-            SettingsCard(title = "CAPTURE & VIEWFINDER") {
+            SettingsCard(title = "Capture & Viewfinder") {
                 var frameEnabled by remember { mutableStateOf(viewModel.prefs.frameEnabled) }
                 SettingToggleRow(
                     title = "Add a frame to new photos",
@@ -133,7 +135,7 @@ fun SettingsScreen(
                     },
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("VIEWFINDER GRID", style = MaterialTheme.typography.labelSmall, color = FramedColors.WarmGray)
+                Text("Viewfinder grid", style = MaterialTheme.typography.labelSmall, color = FramedColors.WarmGray)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     GridOverlayMode.entries.forEach { mode ->
@@ -143,12 +145,12 @@ fun SettingsScreen(
                                 gridMode = mode
                                 viewModel.prefs.gridOverlayMode = mode
                             },
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = if (sel) FramedColors.TungstenAmber else FramedColors.ElevatedSurface,
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(
-                                mode.label.uppercase(),
+                                mode.label,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (sel) FramedColors.Obsidian else FramedColors.Alabaster,
                                 fontWeight = FontWeight.Bold,
@@ -159,7 +161,7 @@ fun SettingsScreen(
                 }
             }
 
-            SettingsCard(title = "COMPOSITION SCAN") {
+            SettingsCard(title = "Composition Scan") {
                 Text(
                     "With a key, Auto and Pro send one preview per scan to Gemini. Tracking and Hidden Shot analysis run on this device. Clear the key to use local analysis only. The editor also uses this key for Pro grades.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -199,11 +201,11 @@ fun SettingsScreen(
                             viewModel.prefs.geminiApiKey = apiKey
                             savedBanner = true
                         },
-                        shape = RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = FramedColors.TungstenAmber,
                     ) {
                         Text(
-                            "SAVE KEY",
+                            "Save Key",
                             style = MaterialTheme.typography.labelSmall,
                             color = FramedColors.Obsidian,
                             fontWeight = FontWeight.Bold,
@@ -217,11 +219,11 @@ fun SettingsScreen(
                                 viewModel.prefs.geminiApiKey = ""
                                 savedBanner = true
                             },
-                            shape = RoundedCornerShape(7.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = FramedColors.ElevatedSurface,
                         ) {
                             Text(
-                                "USE ON-DEVICE ONLY",
+                                "On-device only",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = FramedColors.WarmGray,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -235,7 +237,7 @@ fun SettingsScreen(
             }
 
             // Privacy Guarantee
-            SettingsCard(title = "PRIVACY & STORAGE") {
+            SettingsCard(title = "Privacy & Storage") {
                 Text(
                     "• Originals stay strictly on your device in private app storage.\n" +
                         "• Gyroscope and visual subject tracking run 100% locally.\n" +
@@ -254,9 +256,9 @@ private fun SettingsCard(
     content: @Composable () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = FramedColors.DarkroomSurface,
-        border = BorderStroke(1.dp, FramedColors.HairlineBorder),
+        shape = RoundedCornerShape(24.dp),
+        color = Color.White.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, Glass.Rim),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {

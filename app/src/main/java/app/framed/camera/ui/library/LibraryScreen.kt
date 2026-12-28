@@ -1,5 +1,7 @@
 package app.framed.camera.ui.library
 
+import app.framed.camera.ui.theme.liquidGlass
+import app.framed.camera.ui.theme.Glass
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -84,7 +86,7 @@ fun LibraryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(FramedColors.Obsidian)
+            .background(Glass.Backdrop)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -101,9 +103,9 @@ fun LibraryScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Camera", tint = FramedColors.Alabaster)
                 }
                 Column {
-                    Text("CONTACT SHEET", style = MaterialTheme.typography.titleMedium, fontFamily = FramedMono)
+                    Text("Library", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "${allProjects.size} EXPOSURES · NON-DESTRUCTIVE",
+                        "${allProjects.size} photos",
                         style = MaterialTheme.typography.labelSmall,
                         color = FramedColors.MutedAsh,
                     )
@@ -112,7 +114,7 @@ fun LibraryScreen(
 
             Surface(
                 onClick = onImportPhoto,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = FramedColors.TungstenAmber,
                 modifier = Modifier.padding(end = 6.dp),
             ) {
@@ -122,7 +124,7 @@ fun LibraryScreen(
                 ) {
                     Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Import", tint = FramedColors.Obsidian, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("IMPORT", style = MaterialTheme.typography.labelSmall, color = FramedColors.Obsidian, fontWeight = FontWeight.Bold)
+                    Text("Import", style = MaterialTheme.typography.labelSmall, color = FramedColors.Obsidian, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -138,12 +140,12 @@ fun LibraryScreen(
                 val sel = filter == f
                 Surface(
                     onClick = { filter = f },
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = if (sel) FramedColors.Alabaster else FramedColors.DarkroomSurface,
                     border = BorderStroke(1.dp, if (sel) FramedColors.Alabaster else FramedColors.HairlineBorder),
                 ) {
                     Text(
-                        text = f.label.uppercase(),
+                        text = f.label,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (sel) FramedColors.Obsidian else FramedColors.WarmGray,
                         fontWeight = FontWeight.Bold,
@@ -170,7 +172,7 @@ fun LibraryScreen(
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "YOUR ROLL IS EMPTY",
+                        text = "No photos yet",
                         style = MaterialTheme.typography.labelLarge,
                         color = FramedColors.Alabaster,
                     )
@@ -184,11 +186,11 @@ fun LibraryScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Surface(
                             onClick = onBackToCamera,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = FramedColors.TungstenAmber,
                         ) {
                             Text(
-                                "OPEN CAMERA",
+                                "Open Camera",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = FramedColors.Obsidian,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -196,12 +198,12 @@ fun LibraryScreen(
                         }
                         Surface(
                             onClick = onImportPhoto,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = FramedColors.ElevatedSurface,
                             border = BorderStroke(1.dp, FramedColors.HairlineBorder),
                         ) {
                             Text(
-                                "IMPORT PHOTO",
+                                "Import Photo",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = FramedColors.Alabaster,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -224,9 +226,7 @@ fun LibraryScreen(
 
                     Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(FramedColors.DarkroomSurface)
-                            .border(1.dp, FramedColors.HairlineBorder, RoundedCornerShape(6.dp))
+                            .liquidGlass(RoundedCornerShape(20.dp))
                             .clickable { viewModel.openEditor(project.id) }
                             .padding(5.dp),
                     ) {
@@ -259,7 +259,7 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(0.8f)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(Color.Black),
                         ) {
                             val displayFile = File(project.thumbnailPath).takeIf { it.exists() }
@@ -306,12 +306,12 @@ fun LibraryScreen(
                         deleteCandidate = null
                     },
                 ) {
-                    Text("DELETE", color = FramedColors.FilmCrimson, fontWeight = FontWeight.Bold)
+                    Text("Delete", color = FramedColors.FilmCrimson, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deleteCandidate = null }) {
-                    Text("CANCEL", color = FramedColors.Alabaster)
+                    Text("Cancel", color = FramedColors.Alabaster)
                 }
             },
         )

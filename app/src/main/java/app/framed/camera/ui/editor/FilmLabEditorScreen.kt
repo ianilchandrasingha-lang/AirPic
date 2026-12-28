@@ -1,5 +1,7 @@
 package app.framed.camera.ui.editor
 
+import app.framed.camera.ui.theme.Glass
+import app.framed.camera.ui.theme.liquidGlass
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -111,9 +113,9 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val EditorYellow = Color(0xFFEBC547)
-private val EditorCapsuleBg = Color(0xFF141416)
-private val EditorPillActive = Color(0xFF2C2C30)
+private val EditorYellow = Color(0xFFFFD60A)
+private val EditorCapsuleBg = Color(0x1FFFFFFF)
+private val EditorPillActive = Color(0x40FFFFFF)
 
 private enum class VideoEditorTab(val label: String) {
     LOOKS("Looks"),
@@ -181,7 +183,7 @@ fun FilmLabEditorScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Glass.Backdrop)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -381,8 +383,7 @@ fun FilmLabEditorScreen(
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(EditorCapsuleBg)
+                    .liquidGlass(RoundedCornerShape(22.dp))
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(1.dp),
             ) {
@@ -558,8 +559,7 @@ fun FilmLabEditorScreen(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(CircleShape)
-                        .background(EditorCapsuleBg)
+                        .liquidGlass(CircleShape)
                         .clickable { showShareChoices = !showShareChoices },
                 ) {
                     Icon(

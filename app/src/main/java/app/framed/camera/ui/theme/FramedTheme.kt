@@ -11,19 +11,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object FramedColors {
-    val Obsidian = Color(0xFF0B0B0D)
-    val DarkroomSurface = Color(0xFF141418)
-    val ElevatedSurface = Color(0xFF1D1D23)
-    val HairlineBorder = Color(0xFF2C2C35)
+    val Obsidian = Color(0xFF050507)
+    val DarkroomSurface = Color(0xFF1C1C1E)
+    val ElevatedSurface = Color(0xFF2C2C2E)
+    val HairlineBorder = Color(0xFF3A3A3C)
 
-    val TungstenAmber = Color(0xFFE8B059)
-    val TungstenGlow = Color(0xFFF6CB7B)
-    val FilmCrimson = Color(0xFFD9534F)
-    val AlignedEmerald = Color(0xFF54C788)
+    val TungstenAmber = Color(0xFFFFD60A)
+    val TungstenGlow = Color(0xFFFFE566)
+    val FilmCrimson = Color(0xFFFF453A)
+    val AlignedEmerald = Color(0xFF30D158)
 
-    val Alabaster = Color(0xFFF4F2EC)
-    val WarmGray = Color(0xFFA09D94)
-    val MutedAsh = Color(0xFF676560)
+    val Alabaster = Color(0xFFFFFFFF)
+    val WarmGray = Color(0xFFAEAEB2)
+    val MutedAsh = Color(0xFF8E8E93)
 
     val PaperCream = Color(0xFFF3EFE6)
     val NegativeBlack = Color(0xFF11100F)
@@ -64,24 +64,24 @@ val FramedTypography = Typography(
         color = FramedColors.Alabaster,
     ),
     labelLarge = TextStyle(
-        fontFamily = FramedMono,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
-        letterSpacing = 0.8.sp,
+        letterSpacing = 0.sp,
         color = FramedColors.Alabaster,
     ),
     labelMedium = TextStyle(
-        fontFamily = FramedMono,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
-        letterSpacing = 0.6.sp,
+        letterSpacing = 0.sp,
         color = FramedColors.WarmGray,
     ),
     labelSmall = TextStyle(
-        fontFamily = FramedMono,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 10.sp,
-        letterSpacing = 0.5.sp,
+        letterSpacing = 0.sp,
         color = FramedColors.MutedAsh,
     ),
     bodyMedium = TextStyle(

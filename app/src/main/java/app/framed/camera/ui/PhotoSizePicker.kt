@@ -3,10 +3,12 @@ package app.framed.camera.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import app.framed.camera.ui.theme.liquidGlass
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -21,12 +23,13 @@ import app.framed.camera.model.PhotoSize
 
 @Composable
 fun PhotoSizePicker(size: PhotoSize, enabled: Boolean, onSelect: (PhotoSize) -> Unit) {
-    Row(Modifier.selectableGroup().clip(RoundedCornerShape(8.dp)).background(Color(0xFF242426))) {
+    Row(Modifier.selectableGroup().liquidGlass(CircleShape).padding(3.dp)) {
         PhotoSize.entries.forEach { choice ->
             val selected = size == choice
             Box(
-                Modifier.size(36.dp, 32.dp)
-                    .background(if (selected) Color(0xFFFFD54A) else Color.Transparent)
+                Modifier.size(34.dp, 34.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Color(0xFFFFD60A) else Color.Transparent)
                     .selectable(selected, enabled = enabled, role = Role.RadioButton) { if (!selected) onSelect(choice) },
                 contentAlignment = Alignment.Center,
             ) {
