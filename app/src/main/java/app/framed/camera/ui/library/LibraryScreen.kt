@@ -88,7 +88,7 @@ fun LibraryScreen(
     val context = LocalContext.current
     val view = LocalView.current
 
-    val shown = remember(projects, state.filter, state.favourites) {
+    val filtered = remember(projects, state.filter, state.favourites) {
         projects.filter {
             when (state.filter) {
                 LibraryFilter.ALL -> true
@@ -98,11 +98,35 @@ fun LibraryScreen(
             }
         }.sortedByDescending { it.createdAtEpochMs }
     }
-    val selection = shown.filter { it.id in state.selected }
+    // Bursts show as one stack (their newest shot) until opened.
+    val bursts = remember(filtered) { filtered.filter { it.exif.burstId != null }.groupBy { it.exif.burstId!! } }
+    val open = state.openBurst?.takeIf { it in bursts }
+    val shown = remember(filtered, open) {
+        if (open != null) bursts.getValue(open)
+        else filtered.distinctBy { it.exif.burstId ?: it.id }
+    }
+    /** Selecting a stack selects every shot in it. */
+    fun idsOf(photo: PhotoProject): Set<String> =
+        if (open == null) bursts[photo.exif.burstId]?.map { it.id }?.toSet() ?: setOf(photo.id)
+        else setOf(photo.id)
+    fun toggle(photo: PhotoProject) {
+        val ids = idsOf(photo)
+        state.selected = if (state.selected.containsAll(ids)) state.selected - ids else state.selected + ids
+    }
+    val selection = filtered.filter { it.id in state.selected }
     val selecting = state.selected.isNotEmpty()
+    val burstGrid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
 
-    BackHandler(enabled = state.viewerId != null || selecting) {
-        if (state.viewerId != null) state.viewerId = null else state.selected = emptySet()
+    fun closeBurst() {
+        state.openBurst = null
+        state.selected = emptySet()
+    }
+    BackHandler(enabled = state.viewerId != null || selecting || open != null) {
+        when {
+            state.viewerId != null -> state.viewerId = null
+            selecting -> state.selected = emptySet()
+            else -> closeBurst()
+        }
     }
     LaunchedEffect(state.shareIntent) {
         state.shareIntent?.let {
@@ -134,22 +158,24 @@ fun LibraryScreen(
                 ) {
                     if (selecting) {
                         RoundButton(Icons.Rounded.Close, "Cancel selection") { state.selected = emptySet() }
+                    } else if (open != null) {
+                        RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Library") { closeBurst() }
                     } else {
                         RoundButton(Icons.AutoMirrored.Rounded.ArrowBack, "Camera", onClick = onBackToCamera)
                     }
                     Column(Modifier.weight(1f).padding(start = 4.dp)) {
                         Text(
-                            if (selecting) "${selection.size} selected" else "Library",
+                            if (selecting) "${selection.size} selected" else if (open != null) "Burst" else "Library",
                             color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            if (shown.size == 1) "1 photo" else "${shown.size} photos",
+                            (if (open != null) shown.size else filtered.size).let { if (it == 1) "1 photo" else "$it photos" },
                             color = FramedColors.WarmGray, fontSize = 12.sp,
                         )
                     }
                     if (selecting) {
                         RoundButton(Icons.Rounded.SelectAll, "Select all") {
-                            state.selected = shown.map { it.id }.toSet()
+                            state.selected = (if (open != null) shown else filtered).map { it.id }.toSet()
                         }
                     } else {
                         RoundButton(Icons.Rounded.GridView, "Change grid size") { state.toggleColumns() }
@@ -172,6 +198,7 @@ fun LibraryScreen(
                                 .liquidGlass(CircleShape, tint = if (active) FramedColors.TungstenAmber else null)
                                 .clickable {
                                     state.filter = filter
+                                    state.openBurst = null
                                     state.selected = emptySet()
                                 }
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -189,7 +216,7 @@ fun LibraryScreen(
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(state.columns),
-                        state = state.grid,
+                        state = if (open != null) burstGrid else state.grid,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -206,11 +233,16 @@ fun LibraryScreen(
                                     photo,
                                     favourite = photo.id in state.favourites,
                                     selecting = selecting,
-                                    selected = photo.id in state.selected,
+                                    selected = state.selected.containsAll(idsOf(photo)),
+                                    stackCount = idsOf(photo).size,
                                     onClick = {
-                                        if (selecting) state.toggleSelected(photo.id) else state.viewerId = photo.id
+                                        when {
+                                            selecting -> toggle(photo)
+                                            idsOf(photo).size > 1 -> state.openBurst = photo.exif.burstId
+                                            else -> state.viewerId = photo.id
+                                        }
                                     },
-                                    onLongClick = { state.toggleSelected(photo.id) },
+                                    onLongClick = { toggle(photo) },
                                 )
                             }
                         }
@@ -276,6 +308,7 @@ private fun Thumbnail(
     favourite: Boolean,
     selecting: Boolean,
     selected: Boolean,
+    stackCount: Int,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -289,6 +322,17 @@ private fun Thumbnail(
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize().alpha(if (selected) 0.55f else 1f),
         )
+        if (stackCount > 1) {
+            Row(
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                    .clip(RoundedCornerShape(6.dp)).background(Color(0xB3000000))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.BurstMode, "Burst", tint = Color.White, modifier = Modifier.size(12.dp))
+                Text(" $stackCount", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
         if (favourite) {
             Icon(
                 Icons.Rounded.Favorite, "Favourite", tint = Color.White,

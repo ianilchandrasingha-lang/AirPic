@@ -1,5 +1,8 @@
 package app.framed.camera.camera
 
+import android.hardware.camera2.params.StreamConfigurationMap
+import android.location.Location
+import android.media.MediaRecorder
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -126,6 +129,16 @@ class Camera2Controller(
     private var rawReader: ImageReader? = null
     private var analysisReader: ImageReader? = null
 
+    // Video
+    private var videoMode = false
+    private var recorder: MediaRecorder? = null
+    private var recorderSurface: Surface? = null
+    private var recorderStarted = false
+    private var videoFile: File? = null
+    private var onVideoFinished: ((File?) -> Unit)? = null
+    private val _isRecording = MutableStateFlow(false)
+    val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
+
     private var activeCharacteristics: CameraCharacteristics? = null
     private var activeCameraId: String = ""
     private var isFront: Boolean = false
@@ -210,6 +223,140 @@ class Camera2Controller(
         backgroundHandler?.post {
             closeCameraInternal()
             openCameraInternal()
+        }
+    }
+
+    /** Video mode uses a 16:9 preview from the normal sensor mode. */
+    fun setVideoMode(enabled: Boolean) {
+        if (videoMode == enabled) return
+        videoMode = enabled
+        if (backgroundHandler == null) return
+        _isReady.value = false
+        backgroundHandler?.post {
+            closeCameraInternal()
+            openCameraInternal()
+        }
+    }
+
+    /** [onFinished] gets the recorded file, or null if nothing usable was recorded. */
+    fun startRecording(file: File, withAudio: Boolean, location: Location?, onFinished: (File?) -> Unit) {
+        val handler = backgroundHandler ?: return
+        if (_isRecording.value) return
+        _isRecording.value = true
+        handler.post {
+            videoFile = file
+            onVideoFinished = onFinished
+            recorderStarted = false
+            runCatching { beginRecording(file, withAudio, location) }
+                .onFailure { finishRecording(failed = true) }
+        }
+    }
+
+    fun stopRecording() {
+        backgroundHandler?.post {
+            if (recorder == null) return@post
+            finishRecording()
+            captureSession?.close()
+            captureSession = null
+            if (cameraDevice != null && previewTexture != null) prepareSession()
+        }
+    }
+
+    private fun beginRecording(file: File, withAudio: Boolean, location: Location?) {
+        val device = cameraDevice ?: error("Camera is not ready")
+        val preview = previewSurface ?: error("No preview")
+        val size = _capabilities.value.previewSize
+        val next = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context)
+        else @Suppress("DEPRECATION") MediaRecorder()
+        recorder = next
+        if (withAudio) next.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+        next.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+        next.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        next.setOutputFile(file.absolutePath)
+        next.setVideoEncodingBitRate(if (size.height >= 1080) 12_000_000 else 6_000_000)
+        next.setVideoFrameRate(30)
+        next.setVideoSize(size.width, size.height)
+        next.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+        if (withAudio) {
+            next.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            next.setAudioEncodingBitRate(128_000)
+            next.setAudioSamplingRate(44_100)
+        }
+        next.setOrientationHint(computeJpegOrientation())
+        location?.let { next.setLocation(it.latitude.toFloat(), it.longitude.toFloat()) }
+        next.setMaxFileSize(3_900_000_000L)
+        next.setOnInfoListener { _, what, _ ->
+            if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) stopRecording()
+        }
+        next.prepare()
+        val surface = next.surface
+        recorderSurface = surface
+
+        captureSession?.close()
+        captureSession = null
+        val generation = ++sessionGeneration
+        val callback = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(session: CameraCaptureSession) {
+                if (generation != sessionGeneration || recorder !== next) {
+                    session.close()
+                    return
+                }
+                captureSession = session
+                runCatching {
+                    check(updateRepeatingPreview())
+                    next.start()
+                    recorderStarted = true
+                }.onFailure {
+                    finishRecording(failed = true)
+                    prepareSession()
+                }
+            }
+
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                if (generation != sessionGeneration) return
+                finishRecording(failed = true)
+                prepareSession()
+            }
+        }
+        val surfaces = listOf(preview, surface)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            device.createCaptureSession(
+                SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    surfaces.map { OutputConfiguration(it) },
+                    { command -> backgroundHandler?.post(command) },
+                    callback,
+                ),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            device.createCaptureSession(surfaces, callback, backgroundHandler)
+        }
+    }
+
+    /** Runs on the camera thread. The caller restores the preview session if the camera stays open. */
+    private fun finishRecording(failed: Boolean = false) {
+        val current = recorder
+        val file = videoFile
+        val callback = onVideoFinished
+        val started = recorderStarted
+        recorder = null
+        videoFile = null
+        onVideoFinished = null
+        recorderStarted = false
+        _isRecording.value = false
+        if (current == null && file == null) return
+        if (started) runCatching { captureSession?.stopRepeating() }
+        // stop() throws if the clip is too short to contain a frame.
+        val ok = started && current != null && runCatching { current.stop() }.isSuccess
+        runCatching { current?.release() }
+        recorderSurface?.release()
+        recorderSurface = null
+        if (ok) {
+            callback?.invoke(file)
+        } else {
+            file?.delete()
+            if (failed || started) callback?.invoke(null)
         }
     }
 
@@ -305,7 +452,7 @@ class Camera2Controller(
 
     private fun configureSelectedOutput() {
         _isReady.value = false
-        val target = if (highResolution && !isFront) rankedOutputs.getOrNull(candidateIndex) else null
+        val target = if (highResolution && !isFront && !videoMode) rankedOutputs.getOrNull(candidateIndex) else null
         if (cameraDevice != null && activeCameraId == (target?.cameraId ?: findCameraId(isFront))) {
             captureSession?.close()
             captureSession = null
@@ -458,9 +605,11 @@ class Camera2Controller(
                 session.capture(triggerBuilder.build(), previewCaptureCallback, backgroundHandler)
 
                 // Resume repeating with locked regions
-                val repeatBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                val repeatBuilder = device.createCaptureRequest(
+                    if (recorderSurface != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW,
+                )
                 previewSurface?.let { repeatBuilder.addTarget(it) }
-                analysisReader?.surface?.let { repeatBuilder.addTarget(it) }
+                (recorderSurface ?: analysisReader?.surface)?.let { repeatBuilder.addTarget(it) }
                 applyCommonControls(repeatBuilder)
                 if (maxAfRegions > 0) {
                     repeatBuilder.set(CaptureRequest.CONTROL_AF_REGIONS, metering)
@@ -663,7 +812,7 @@ class Camera2Controller(
             rankedOutputs = runCatching { BestCameraSelector.rankedRearCameras(cameraManager) }.getOrDefault(emptyList())
             _bestRearSensor.value = rankedOutputs.firstOrNull()
         }
-        activeOutput = if (highResolution && !isFront) rankedOutputs.getOrNull(candidateIndex) else null
+        activeOutput = if (highResolution && !isFront && !videoMode) rankedOutputs.getOrNull(candidateIndex) else null
         val targetId = activeOutput?.cameraId ?: findCameraId(isFront)
         if (targetId == null) {
             rejectOutput("No camera hardware found on this device")
@@ -698,12 +847,14 @@ class Camera2Controller(
                     override fun onDisconnected(camera: CameraDevice) {
                         cameraLock.release()
                         camera.close()
+                        finishRecording()
                         cameraDevice = null
                         _isReady.value = false
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
                         cameraLock.release()
+                        finishRecording()
                         camera.close()
                         cameraDevice = null
                         _isReady.value = false
@@ -915,9 +1066,12 @@ class Camera2Controller(
         val session = captureSession ?: return false
         val pSurface = previewSurface ?: return false
         return runCatching {
-            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            val video = recorderSurface
+            val builder = device.createCaptureRequest(
+                if (video != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW,
+            )
             builder.addTarget(pSurface)
-            analysisReader?.surface?.let { builder.addTarget(it) }
+            (video ?: analysisReader?.surface)?.let { builder.addTarget(it) }
             applyCommonControls(builder, isStillCapture = false)
             session.setRepeatingRequest(builder.build(), previewCaptureCallback, backgroundHandler)
         }.isSuccess
@@ -1147,9 +1301,16 @@ class Camera2Controller(
             focalLengthMm = focal,
             focalLength35mm = focal35,
             aperture = aperture,
-            previewSize = bestPreview,
+            previewSize = if (videoMode) chooseVideoSize(map) ?: bestPreview else bestPreview,
             sensorOrientation = sensorOrientation,
         )
+    }
+
+    private fun chooseVideoSize(map: StreamConfigurationMap?): Size? {
+        val sizes = map?.getOutputSizes(MediaRecorder::class.java).orEmpty()
+            .filter { it.width <= 1920 && it.height <= 1080 }
+        return sizes.filter { it.width * 9 == it.height * 16 }.maxByOrNull { it.width * it.height }
+            ?: sizes.maxByOrNull { it.width * it.height }
     }
 
     private fun chooseBest43Size(sizes: Array<out Size>, maxPixels: Int): Size? {
@@ -1186,6 +1347,7 @@ class Camera2Controller(
     }
 
     private fun closeCameraInternal() {
+        finishRecording()
         sessionGeneration++
         _jpegSize.value = null
         try {

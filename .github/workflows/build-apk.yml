@@ -20,8 +20,8 @@ jobs:
         run: |
           chmod +x gradlew
           # Surface compiler errors as annotations so they are readable without the full log.
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee build.log || {
-            grep -E '^(e:|FAILED|.*error:)|FAILED$' build.log | head -10 | while read -r line; do echo "::error::$line"; done
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee build.log || {
+            grep -E '^(e:|FAILED|.*error:|.*Error:)|FAILED$' build.log | head -10 | while read -r line; do echo "::error::$line"; done
             exit 1
           }
       - name: Sign with the same key every build, so updates install over the app
@@ -32,16 +32,16 @@ jobs:
             keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias airpic -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AirPic Debug"
           fi
           SIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
-          "$SIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android app/build/outputs/apk/debug/app-debug.apk
-          "$SIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+          "$SIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out AirPic.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$SIGNER" verify --print-certs AirPic.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: AirPic-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: AirPic-apk
+          path: AirPic.apk
       - name: Save APK to a temporary branch
         if: github.ref_name == 'timer-and-burst'
         run: |
-          mkdir /tmp/apk && cp app/build/outputs/apk/debug/app-debug.apk /tmp/apk/AirPic.apk
+          mkdir /tmp/apk && cp AirPic.apk /tmp/apk/AirPic.apk
           cd /tmp/apk && git init -q && git add AirPic.apk
           git -c user.name=apk-bot -c user.email=apk-bot@users.noreply.github.com commit -qm "Temporary APK"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD:refs/heads/apk-temp

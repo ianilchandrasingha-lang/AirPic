@@ -265,6 +265,9 @@ data class PhotoExifMetadata(
     val mirrorHorizontal: Boolean = false,
     val width: Int = 0,
     val height: Int = 0,
+    val burstId: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
 ) {
     fun formattedFocal(): String {
         val eq = focalLength35mm ?: focalLengthMm?.let { (it * 5.2f).roundToInt().coerceIn(13, 200) }

@@ -1,5 +1,10 @@
 package app.framed.camera.ui.settings
 
+import app.framed.camera.data.LocationTagger
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.Manifest
 import app.framed.camera.ui.theme.Glass
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.BorderStroke
@@ -95,7 +100,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Every feature in Framed for Android is unlocked permanently: Auto Frame coaching, Your Frame live tracking, 30+ pose guides, manual Camera2 + RAW DNG capture, all 10 film stocks, HSL/Color Wheels/Curves, Halation/Grain/Light Leaks, all 6 print borders, and full-resolution exports without watermarks or subscriptions.",
+                        "Every feature in AirPic is unlocked permanently: Auto Frame coaching, Your Frame live tracking, 30+ pose guides, manual Camera2 + RAW DNG capture, all 34 film looks, HSL/Color Wheels/Curves, Halation/Grain/Light Leaks, all 6 print borders, and full-resolution exports without watermarks or subscriptions.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = FramedColors.Alabaster,
                     )
@@ -122,6 +127,33 @@ fun SettingsScreen(
                     onCheckedChange = {
                         rawEnabled = it
                         viewModel.setRawEnabled(it)
+                    },
+                )
+                Spacer(Modifier.height(10.dp))
+                val context = LocalContext.current
+                var locationTags by remember {
+                    mutableStateOf(viewModel.prefs.locationTags && LocationTagger.hasPermission(context))
+                }
+                val askLocation = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions(),
+                ) {
+                    locationTags = LocationTagger.hasPermission(context)
+                    viewModel.prefs.locationTags = locationTags
+                }
+                SettingToggleRow(
+                    title = "Location tags",
+                    subtitle = "Adds where you were to new photos and videos, including copies saved to your gallery. Shared copies leave it out.",
+                    checked = locationTags,
+                    onCheckedChange = {
+                        if (it && !LocationTagger.hasPermission(context)) {
+                            askLocation.launch(arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ))
+                        } else {
+                            locationTags = it
+                            viewModel.prefs.locationTags = it
+                        }
                     },
                 )
                 Spacer(Modifier.height(10.dp))

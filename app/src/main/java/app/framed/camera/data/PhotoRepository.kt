@@ -128,7 +128,10 @@ class PhotoRepository(
         saveThumbnail(thumbSource, thumbFile)
         if (thumbSource !== oriented) thumbSource.recycle()
 
+        val place = if (AppPreferences(context).locationTags) LocationTagger.current() else null
         val finalExif = exif.copy(
+            latitude = place?.latitude,
+            longitude = place?.longitude,
             width = source.width,
             height = source.height,
             mirrorHorizontal = isFrontCamera,
@@ -310,6 +313,7 @@ class PhotoRepository(
                 .takeIf { it > 0 }
             val iso = exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, -1)
                 .takeIf { it > 0 }
+            val latLong = exif.latLong
             val model = exif.getAttribute(ExifInterface.TAG_MODEL).orEmpty()
                 .ifBlank { Build.MODEL }
             val dtStr = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
@@ -324,6 +328,8 @@ class PhotoRepository(
                 iso = iso,
                 cameraModel = model,
                 dateTakenEpochMs = epochMs,
+                latitude = latLong?.getOrNull(0),
+                longitude = latLong?.getOrNull(1),
             )
         }.getOrDefault(PhotoExifMetadata(cameraModel = Build.MODEL))
     }

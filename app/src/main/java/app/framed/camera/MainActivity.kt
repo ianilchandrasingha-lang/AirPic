@@ -1,5 +1,7 @@
 package app.framed.camera
 
+import androidx.activity.viewModels
+import android.view.KeyEvent
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -25,6 +27,31 @@ import app.framed.camera.ui.settings.SettingsScreen
 import app.framed.camera.ui.theme.FramedTheme
 
 class MainActivity : ComponentActivity() {
+
+    private val model: FramedViewModel by viewModels()
+    private var volumeHeld = false
+    private var volumeDown = false
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isVolume = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        val shutter = model.volumeShutter
+        if (!isVolume || shutter == null || model.screen.value !is FramedScreen.Camera) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) {
+                volumeDown = true
+                volumeHeld = false
+            } else if (volumeDown && !volumeHeld) {
+                volumeHeld = true
+                shutter.hold()
+            }
+        } else if (event.action == KeyEvent.ACTION_UP && volumeDown) {
+            volumeDown = false
+            if (volumeHeld) shutter.release() else if (!event.isCanceled) shutter.click()
+        }
+        return true
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

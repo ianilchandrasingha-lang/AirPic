@@ -1,5 +1,6 @@
 package app.framed.camera.finishing
 
+import androidx.exifinterface.media.ExifInterface
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -283,7 +284,7 @@ object PrintBorderComposer {
             color = Color.rgb(228, 160, 74)
             letterSpacing = 0.12f
         }
-        canvas.drawText("FRAMED  $filmCode  SAFETY FILM", outW * 0.05f, topPad * 0.84f, edgePaint)
+        canvas.drawText("AIRPIC  $filmCode  SAFETY FILM", outW * 0.05f, topPad * 0.84f, edgePaint)
         edgePaint.textAlign = Paint.Align.RIGHT
         canvas.drawText("36A  ▸", outW * 0.95f, outH - bottomPad + bottomPad * 0.26f, edgePaint)
     }
@@ -343,14 +344,14 @@ object PrintBorderComposer {
     /**
      * Saves the finished bitmap to MediaStore (`Pictures/Framed/`). 100% free, full-res, no watermark.
      */
-    suspend fun saveToGallery(context: Context, bitmap: Bitmap): Result<Uri> = withContext(Dispatchers.IO) {
+    suspend fun saveToGallery(context: Context, bitmap: Bitmap, exif: PhotoExifMetadata? = null): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
-            val filename = "FRAMED_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.jpg"
+            val filename = "AIRPIC_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.jpg"
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Framed")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/AirPic")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }
@@ -361,6 +362,20 @@ object PrintBorderComposer {
             resolver.openOutputStream(uri)?.use { out ->
                 check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)) { "JPEG encoding failed" }
             } ?: error("Failed to open output stream")
+
+            val lat = exif?.latitude
+            val lon = exif?.longitude
+            if (lat != null && lon != null) {
+                // A missing tag must not fail the save.
+                runCatching {
+                    resolver.openFileDescriptor(uri, "rw")?.use { fd ->
+                        ExifInterface(fd.fileDescriptor).apply {
+                            setLatLong(lat, lon)
+                            saveAttributes()
+                        }
+                    }
+                }
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
@@ -381,7 +396,7 @@ object PrintBorderComposer {
     ): Result<Intent> = withContext(Dispatchers.IO) {
         runCatching {
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val outFile = File(exportDir, "FRAMED_SHARE_${System.currentTimeMillis()}.jpg")
+            val outFile = File(exportDir, "AIRPIC_SHARE_${System.currentTimeMillis()}.jpg")
             FileOutputStream(outFile).use { out ->
                 check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, out)) { "JPEG encoding failed" }
             }
@@ -404,7 +419,7 @@ object PrintBorderComposer {
                     baseIntent.setPackage(null)
                 }
             }
-            Intent.createChooser(baseIntent, "Share Framed Print")
+            Intent.createChooser(baseIntent, "Share AirPic photo")
         }
     }
 }

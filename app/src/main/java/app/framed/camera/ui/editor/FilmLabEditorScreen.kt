@@ -1,5 +1,8 @@
 package app.framed.camera.ui.editor
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.drawscope.clipRect
 import app.framed.camera.ui.theme.Glass
 import app.framed.camera.ui.theme.liquidGlass
 import androidx.compose.foundation.BorderStroke
@@ -261,13 +264,17 @@ fun FilmLabEditorScreen(
             }
         }
 
+        var split by remember { mutableStateOf(false) }
+        var splitAt by remember { mutableStateOf(0.5f) }
+
         // ── CENTER FRAMED PHOTO STAGE (EXACT WHITE SPECS FRAME FROM VIDEO + HOLD-TO-COMPARE) ──
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .padding(horizontal = 18.dp, vertical = 4.dp)
-                .pointerInput(Unit) {
+                .pointerInput(split) {
+                    if (split) return@pointerInput // The slider replaces hold-to-compare.
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         viewModel.setCompareOriginal(true)
@@ -315,6 +322,10 @@ fun FilmLabEditorScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
 
+                        if (split) {
+                            SplitCompare(cropped = detailed, at = splitAt) { splitAt = it }
+                        }
+
                         if (recipe.finish.dateStampEnabled && !ui.isComparingOriginal) {
                             Text(
                                 text = PrintBorderComposer.formatDateStamp(exif.dateTakenEpochMs, recipe.finish.dateStampStyle),
@@ -347,6 +358,26 @@ fun FilmLabEditorScreen(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            if (ui.previewBitmap != null) {
+                Surface(
+                    onClick = {
+                        split = !split
+                        splitAt = 0.5f
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (split) EditorYellow else Color.Black.copy(alpha = 0.7f),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp),
+                ) {
+                    Text(
+                        "Before / After",
+                        color = if (split) Color.Black else Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
             }
@@ -615,7 +646,7 @@ fun FilmLabEditorScreen(
             titleContentColor = Color.White,
             textContentColor = Color.White.copy(alpha = 0.72f),
             title = { Text("Delete photo?") },
-            text = { Text("This removes the exposure from Framed's library. Any prints already saved to your gallery stay intact.") },
+            text = { Text("This removes the exposure from the AirPic library. Any prints already saved to your gallery stay intact.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -999,7 +1030,7 @@ private fun LivePrintBorderPreviewFrame(
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            SprocketStripRow(label = "FRAMED  $filmCode  SAFETY FILM")
+            SprocketStripRow(label = "AIRPIC  $filmCode  SAFETY FILM")
             Spacer(Modifier.height(4.dp))
             Box(modifier = Modifier.weight(1f, fill = false)) { content() }
             Spacer(Modifier.height(4.dp))
@@ -1668,5 +1699,33 @@ private fun InteractiveToneCurveCanvas(
             drawCircle(Color.Black, radius = 7f, center = Offset(cx, cy))
             drawCircle(lineColor, radius = 5.5f, center = Offset(cx, cy), style = Stroke(2f))
         }
+    }
+}
+
+/** Draws the unedited photo left of a draggable divider, on top of the edited preview. */
+@Composable
+private fun SplitCompare(cropped: android.graphics.Bitmap, at: Float, onMove: (Float) -> Unit) {
+    val image = remember(cropped) { cropped.asImageBitmap() }
+    val move by rememberUpdatedState(onMove)
+    Canvas(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    var change = awaitFirstDown()
+                    while (change.pressed) {
+                        move((change.position.x / size.width).coerceIn(0f, 1f))
+                        change.consume()
+                        change = awaitPointerEvent().changes.firstOrNull { it.id == change.id } ?: break
+                    }
+                }
+            },
+    ) {
+        val x = size.width * at
+        clipRect(right = x) {
+            drawImage(image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+        }
+        drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2.dp.toPx())
+        drawCircle(Color.White, radius = 11.dp.toPx(), center = Offset(x, size.height / 2))
     }
 }

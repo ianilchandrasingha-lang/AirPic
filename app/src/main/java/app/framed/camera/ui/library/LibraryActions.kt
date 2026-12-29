@@ -55,6 +55,7 @@ class LibraryState(
     val grid = LazyGridState()
     var filter by mutableStateOf(LibraryFilter.ALL)
     var viewerId by mutableStateOf<String?>(null)
+    var openBurst by mutableStateOf<String?>(null)
     var selected by mutableStateOf(emptySet<String>())
     var columns by mutableIntStateOf(prefs.getInt("columns", 3))
         private set
@@ -93,7 +94,7 @@ class LibraryState(
     }
 
     fun saveToGallery(projects: List<PhotoProject>) = export(projects, "Saving") { project, bitmap, _ ->
-        PrintBorderComposer.saveToGallery(context, bitmap).getOrThrow()
+        PrintBorderComposer.saveToGallery(context, bitmap, project.exif).getOrThrow()
     }
 
     fun share(projects: List<PhotoProject>) {
@@ -152,7 +153,7 @@ class LibraryState(
                     }
                 }
                 if (onDone != null && done > 0) onDone() else if (onDone == null) {
-                    message = "Saved $done to Pictures/Framed" + if (failed > 0) " · $failed failed" else ""
+                    message = "Saved $done to Pictures/AirPic" + if (failed > 0) " · $failed failed" else ""
                     selected = emptySet()
                 }
                 if (onDone != null && done == 0) message = "Couldn't prepare the photos"

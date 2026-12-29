@@ -1,5 +1,9 @@
 package app.framed.camera
 
+import app.framed.camera.data.VideoStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.channels.Channel
 import app.framed.camera.ui.library.LibraryState
 import android.app.Application
 import android.content.Intent
@@ -56,6 +60,7 @@ data class CameraUiState(
     val rawEnabled: Boolean = false,
     val autoCatchBestShot: Boolean = false,
     val gridMode: GridOverlayMode = GridOverlayMode.RULE_OF_THIRDS,
+    val isVideoMode: Boolean = false,
     val isNightMode: Boolean = false,
     val nightCaptureProgress: String? = null,
     val isPanoramaMode: Boolean = false,
@@ -93,6 +98,12 @@ data class EditorUiState(
     val isExporting: Boolean = false,
     val toastMessage: String? = null,
 )
+
+interface VolumeShutter {
+    fun click()
+    fun hold()
+    fun release()
+}
 
 class FramedViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FramedApplication
@@ -134,6 +145,33 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
     // ── Navigation ──
 
     val library by lazy { LibraryState(app, repo, viewModelScope) }
+
+    /** Set by the camera screen so the volume buttons can drive the shutter. */
+    var volumeShutter: VolumeShutter? = null
+
+    /**
+     * Saves burst shots in order while the camera keeps shooting. The queue is small so a long
+     * burst cannot fill memory, and it lives here so leaving the camera does not lose shots.
+     */
+    fun startBurstSaver(onDone: (saved: Int, failed: Int) -> Unit): SendChannel<suspend () -> Unit> {
+        val queue = Channel<suspend () -> Unit>(capacity = 4)
+        viewModelScope.launch {
+            var saved = 0
+            var failed = 0
+            for (save in queue) {
+                try {
+                    save()
+                    saved++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed++
+                }
+            }
+            onDone(saved, failed)
+        }
+        return queue
+    }
 
     fun navigateToCamera() {
         _screen.value = FramedScreen.Camera
@@ -497,6 +535,36 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
         stopAutoMode()
     }
 
+    fun setVideoMode(enabled: Boolean) {
+        if (enabled) stopAutoMode()
+        _cameraUi.value = _cameraUi.value.copy(
+            isVideoMode = enabled,
+            isNightMode = if (enabled) false else _cameraUi.value.isNightMode,
+            isPanoramaMode = if (enabled) false else _cameraUi.value.isPanoramaMode,
+            showPosePicker = false,
+            showManualControls = false,
+            isDrawingYourFrame = false,
+            activePose = if (enabled) null else _cameraUi.value.activePose,
+        )
+    }
+
+    fun toggleTorch(): FlashMode {
+        val next = if (_cameraUi.value.flashMode == FlashMode.TORCH) FlashMode.OFF else FlashMode.TORCH
+        _cameraUi.value = _cameraUi.value.copy(flashMode = next)
+        return next
+    }
+
+    /** Called from the camera thread when a recording ends. Survives leaving the camera screen. */
+    fun saveVideo(file: java.io.File?) {
+        viewModelScope.launch {
+            val saved = file != null && withContext(Dispatchers.IO) {
+                runCatching { VideoStore.publish(app, file) }.isSuccess
+            }
+            val note = if (saved) "Video saved to Movies/AirPic" else "Couldn't save the video"
+            android.widget.Toast.makeText(app, note, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun toggleNightMode(): Boolean {
         val next = !_cameraUi.value.isNightMode
         _cameraUi.value = _cameraUi.value.copy(
@@ -778,9 +846,9 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
             val msg = runCatching {
                 val finished = OffscreenFilmRenderer.renderPrint(project, state.recipe)
                 try {
-                    PrintBorderComposer.saveToGallery(app, finished).getOrThrow()
+                    PrintBorderComposer.saveToGallery(app, finished, project.exif).getOrThrow()
                     repo.updateRecipe(project.id, state.recipe, renderedThumb = finished)
-                    "Saved ${state.recipe.finish.outputSize.label} (${finished.width}×${finished.height}) to Pictures/Framed"
+                    "Saved ${state.recipe.finish.outputSize.label} (${finished.width}×${finished.height}) to Pictures/AirPic"
                 } finally {
                     finished.recycle()
                 }

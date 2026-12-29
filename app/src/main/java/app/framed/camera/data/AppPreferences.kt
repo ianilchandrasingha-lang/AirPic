@@ -34,6 +34,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getInt("burst_count", 1)
         set(value) = prefs.edit().putInt("burst_count", value).apply()
 
+    var locationTags: Boolean
+        get() = prefs.getBoolean("location_tags", false)
+        set(value) = prefs.edit().putBoolean("location_tags", value).apply()
+
     var autoCatchBestShot: Boolean
         get() = prefs.getBoolean("auto_catch_best_shot", false)
         set(value) = prefs.edit().putBoolean("auto_catch_best_shot", value).apply()

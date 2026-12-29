@@ -26,5 +26,22 @@ class FramedApplication : Application() {
             "framed_library.db",
         ).build()
         photoRepository = PhotoRepository(applicationContext, database.photoProjectDao())
+        clearOldTempFiles()
+    }
+
+    /** Shared copies pile up in the cache. Keep recent ones: the receiving app may still be reading. */
+    private fun clearOldTempFiles() {
+        Thread {
+            val now = System.currentTimeMillis()
+            fun clear(folder: String, maxAgeMs: Long) {
+                java.io.File(cacheDir, folder).listFiles()?.forEach {
+                    if (now - it.lastModified() > maxAgeMs) it.delete()
+                }
+            }
+            runCatching {
+                clear("exports", 60 * 60 * 1000L)
+                clear("videos", 24 * 60 * 60 * 1000L)
+            }
+        }.start()
     }
 }

@@ -1,8 +1,11 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="432" android:viewportHeight="432">
-    <group android:translateX="88" android:translateY="88">
-        <path android:fillColor="#F0CA52" android:fillType="evenOdd"
-            android:pathData="M32 180V116A96 96 0 0 1 224 116V126C152 148 132 94 32 180ZM122 78a26 26 0 1 0 52 0a26 26 0 1 0-52 0ZM32 208C132 120 152 174 224 152V212Q224 236 200 236H56Q32 236 32 212Z" />
-    </group>
+    <!-- Lens ring -->
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M96 216a120 120 0 1 0 240 0a120 120 0 1 0-240 0ZM118 216a98 98 0 1 0 196 0a98 98 0 1 0-196 0Z" />
+    <!-- Paper plane in the lens -->
+    <path android:fillColor="#FFFFFF" android:pathData="M284 150L150 204L198 228Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M284 150L212 240L252 284Z" />
+    <path android:fillColor="#CFE6FF" android:pathData="M284 150L198 228L204 278L222 251L212 240Z" />
 </vector>

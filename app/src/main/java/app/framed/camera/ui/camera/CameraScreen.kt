@@ -1,5 +1,12 @@
 package app.framed.camera.ui.camera
 
+import app.framed.camera.VolumeShutter
+import app.framed.camera.data.LocationTagger
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.contentDescription
@@ -190,6 +197,11 @@ fun CameraScreen(
     val bestRearSensor by controller.bestRearSensor.collectAsState()
     val jpegSize by controller.jpegSize.collectAsState()
     val cameraError by controller.cameraError.collectAsState()
+    val recording by controller.isRecording.collectAsState()
+    var recordSeconds by remember { mutableStateOf(0) }
+    val permissions = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { LocationTagger.start(context) }
 
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
     var surfaceTextureRef by remember { mutableStateOf<SurfaceTexture?>(null) }
@@ -294,7 +306,15 @@ fun CameraScreen(
         val lookId = if (tracking.isActive) tracking.suggestedLookId else "clean"
         val zoom = currentZoomState
         val crop = viewModel.currentAutoCrop(zoom)
-        var saved = 0
+        var taken = 0
+        val burstId = java.util.UUID.randomUUID().toString()
+        val appContext = context.applicationContext
+        val queue = viewModel.startBurstSaver { saved, failed ->
+            if (saved > 0 || failed > 0) {
+                val note = "Saved $saved shots to Library" + if (failed > 0) " · $failed failed" else ""
+                android.widget.Toast.makeText(appContext, note, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
         viewModel.setCapturing(true)
         view.keepScreenOn = true // A screen timeout would end a long burst.
         try {
@@ -312,19 +332,22 @@ fun CameraScreen(
                 val captured = suspendCancellableCoroutine<Result<CapturedPhotoResult>> { cont ->
                     controller.capturePhoto(dng) { if (cont.isActive) cont.resume(it) }
                 }.getOrThrow()
-                viewModel.repo.saveCapturedPhoto(
-                    jpegBytes = captured.jpegBytes,
-                    dngFile = captured.dngFile,
-                    exif = captured.exif,
-                    aspectRatio = ui.aspectRatio,
-                    isFrontCamera = captured.isFrontCamera,
-                    initialLookId = lookId,
-                    autoCropNormBox = crop,
-                    captureZoom = zoom,
-                    frameEnabled = ui.frameEnabled,
-                    outputSize = ui.outputSize,
-                )
-                saved = shot
+                // Suspends only when saving has fallen behind.
+                queue.send {
+                    viewModel.repo.saveCapturedPhoto(
+                        jpegBytes = captured.jpegBytes,
+                        dngFile = captured.dngFile,
+                        exif = captured.exif.copy(burstId = burstId),
+                        aspectRatio = ui.aspectRatio,
+                        isFrontCamera = captured.isFrontCamera,
+                        initialLookId = lookId,
+                        autoCropNormBox = crop,
+                        captureZoom = zoom,
+                        frameEnabled = ui.frameEnabled,
+                        outputSize = ui.outputSize,
+                    )
+                }
+                taken = shot
                 shutterFlashAlpha = 0f
             }
         } catch (e: CancellationException) {
@@ -332,13 +355,11 @@ fun CameraScreen(
         } catch (e: Exception) {
             android.widget.Toast.makeText(context, "Burst stopped by an error", android.widget.Toast.LENGTH_SHORT).show()
         } finally {
+            queue.close() // Already queued shots are still saved.
             view.keepScreenOn = false
             burstProgress = null
             shutterFlashAlpha = 0f
             viewModel.setCapturing(false)
-            if (saved > 0) {
-                android.widget.Toast.makeText(context, "Saved $saved shots to Library", android.widget.Toast.LENGTH_SHORT).show()
-            }
         }
     }
 
@@ -457,7 +478,29 @@ fun CameraScreen(
         )
     }
 
+    fun toggleRecording() {
+        if (recording) {
+            controller.stopRecording()
+            return
+        }
+        if (context.cacheDir.usableSpace < 1024L * 1024 * 1024) {
+            android.widget.Toast.makeText(context, "Not enough free space to record", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val folder = File(context.cacheDir, "videos").apply { mkdirs() }
+        val audio = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val place = if (viewModel.prefs.locationTags) LocationTagger.current() else null
+        controller.startRecording(File(folder, "clip_${System.currentTimeMillis()}.mp4"), audio, place) {
+            viewModel.saveVideo(it)
+        }
+    }
+
     fun onShutter() {
+        if (viewModel.cameraUi.value.isVideoMode) {
+            toggleRecording()
+            return
+        }
         if (sequenceJob?.isActive == true) {
             // Let an in-flight burst frame finish; a countdown can be cancelled at once.
             if (burstProgress != null) stopBurst = true else cancelSequence()
@@ -494,7 +537,7 @@ fun CameraScreen(
     fun onShutterHold() {
         val ui = viewModel.cameraUi.value
         // Night, Panorama and anything already running treat a hold like a tap.
-        if (sequenceJob?.isActive == true || ui.isPanoramaMode || ui.isNightMode) {
+        if (sequenceJob?.isActive == true || ui.isPanoramaMode || ui.isNightMode || ui.isVideoMode) {
             onShutter()
             return
         }
@@ -591,6 +634,7 @@ fun CameraScreen(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     orientationTracker.start()
+                    LocationTagger.start(context)
                     if (hasCameraPermission) {
                         surfaceTextureRef?.let { st ->
                             controller.start(st, uiState.isFrontCamera, uiState.rawEnabled, uiState.outputSize == PhotoSize.EIGHT_K && !uiState.isNightMode && !uiState.isPanoramaMode)
@@ -601,6 +645,7 @@ fun CameraScreen(
                     cancelSequence()
                     viewModel.onCameraStopped()
                     orientationTracker.stop()
+                    LocationTagger.stop(context)
                     controller.stop()
                 }
                 else -> Unit
@@ -611,7 +656,30 @@ fun CameraScreen(
             lifecycleOwner.lifecycle.removeObserver(observer)
             viewModel.onCameraStopped()
             orientationTracker.stop()
+            LocationTagger.stop(context)
             controller.stop()
+        }
+    }
+
+    // Also restores video mode when the screen is recreated with a new controller.
+    LaunchedEffect(uiState.isVideoMode) {
+        controller.setVideoMode(uiState.isVideoMode)
+    }
+
+    LaunchedEffect(recording) {
+        view.keepScreenOn = recording
+        recordSeconds = 0
+        val started = System.currentTimeMillis()
+        while (recording) {
+            delay(500)
+            recordSeconds = ((System.currentTimeMillis() - started) / 1000).toInt()
+            // Saving copies the clip once, so leave room for a second copy.
+            val clips = File(context.cacheDir, "videos").listFiles()?.maxOfOrNull { it.length() } ?: 0L
+            if (context.cacheDir.usableSpace < clips + 300L * 1024 * 1024) {
+                android.widget.Toast.makeText(context, "Recording stopped: storage is low", android.widget.Toast.LENGTH_LONG).show()
+                controller.stopRecording()
+                break
+            }
         }
     }
 
@@ -641,11 +709,12 @@ fun CameraScreen(
         }
     }
 
-    val busy = countdown != null || burstProgress != null || uiState.isCapturing ||
+    val video = uiState.isVideoMode
+    val busy = recording || countdown != null || burstProgress != null || uiState.isCapturing ||
         uiState.isRunningProShot || uiState.isRecordingPanorama || uiState.isStitchingPanorama
 
     // 0 = Photo, 1 = Night, 2 = Panorama
-    fun selectMode(mode: Int) {
+    fun selectStillMode(mode: Int) {
         var night = uiState.isNightMode
         var pano = uiState.isPanoramaMode
         if (night != (mode == 1)) {
@@ -658,6 +727,31 @@ fun CameraScreen(
         }
         controller.setNightMode(night)
         controller.setHighResolution(!night && !pano && uiState.outputSize == PhotoSize.EIGHT_K)
+    }
+
+    fun enterVideoMode() {
+        if (uiState.isNightMode || uiState.isPanoramaMode) selectStillMode(0)
+        showControls = false
+        viewModel.setVideoMode(true)
+        if (uiState.flashMode != FlashMode.OFF && uiState.flashMode != FlashMode.TORCH) {
+            controller.setFlashMode(viewModel.toggleTorch().also { viewModel.toggleTorch() })
+        }
+        val wanted = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (android.os.Build.VERSION.SDK_INT <= 28) wanted += Manifest.permission.WRITE_EXTERNAL_STORAGE
+        val missing = wanted.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) permissions.launch(missing.toTypedArray())
+    }
+
+    fun selectMode(index: Int) {
+        if (index == 0) {
+            if (!video) enterVideoMode()
+            return
+        }
+        if (video) {
+            viewModel.setVideoMode(false)
+            controller.setVideoMode(false)
+        }
+        selectStillMode(index - 1)
     }
 
     fun flipCamera() {
@@ -675,6 +769,22 @@ fun CameraScreen(
     fun cycleBurst() {
         burstCount = when (burstCount) { 1 -> 5; 5 -> 10; 10 -> Int.MAX_VALUE; else -> 1 }
         viewModel.prefs.burstCount = burstCount
+    }
+
+    val shutterEnabled = recording || burstProgress != null ||
+        (hasCameraPermission && cameraReady && !uiState.isCapturing && !uiState.isRunningProShot && !uiState.isStitchingPanorama)
+
+    // Volume buttons act like the on-screen shutter, including hold to burst.
+    val volumeClick by rememberUpdatedState({ if (shutterEnabled) { showControls = false; onShutter() } })
+    val volumeHold by rememberUpdatedState({ if (shutterEnabled) { showControls = false; onShutterHold() } })
+    val volumeRelease by rememberUpdatedState({ onShutterRelease() })
+    DisposableEffect(viewModel) {
+        viewModel.volumeShutter = object : VolumeShutter {
+            override fun click() = volumeClick()
+            override fun hold() = volumeHold()
+            override fun release() = volumeRelease()
+        }
+        onDispose { viewModel.volumeShutter = null }
     }
 
     androidx.activity.compose.BackHandler(enabled = showControls) { showControls = false }
@@ -701,35 +811,45 @@ fun CameraScreen(
                 FlashMode.TORCH -> Icons.Rounded.FlashlightOn
             }
             GlassCircle(flashIcon, "Flash", active = uiState.flashMode != FlashMode.OFF) {
-                controller.setFlashMode(viewModel.cycleFlashMode())
+                controller.setFlashMode(if (video) viewModel.toggleTorch() else viewModel.cycleFlashMode())
             }
-            Box(
-                modifier = Modifier
-                    .height(40.dp)
-                    .liquidGlass(CircleShape)
-                    .clickable(enabled = !busy) { viewModel.cycleAspectRatio() }
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(uiState.aspectRatio.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            }
-            PhotoSizePicker(uiState.outputSize, !busy && cameraReady) {
-                viewModel.stopAutoMode()
-                viewModel.selectOutputSize(it)
-                controller.setHighResolution(it == PhotoSize.EIGHT_K && !uiState.isNightMode && !uiState.isPanoramaMode)
-            }
-            GlassCircle(
-                Icons.Rounded.Timer, "Self-timer",
-                text = if (timerSeconds == 0) null else "${timerSeconds}s",
-                active = timerSeconds != 0, enabled = !busy,
-            ) { cycleTimer() }
-            GlassCircle(
-                Icons.Rounded.BurstMode, "Burst",
-                text = when (burstCount) { 1 -> null; Int.MAX_VALUE -> "∞"; else -> "$burstCount" },
-                active = burstCount != 1, enabled = !busy,
-            ) { cycleBurst() }
-            GlassCircle(Icons.Rounded.Tune, "All controls", active = showControls, enabled = !busy) {
-                showControls = !showControls
+            if (video) {
+                Text(
+                    text = if (recording) "● %d:%02d".format(recordSeconds / 60, recordSeconds % 60) else "Video",
+                    color = if (recording) FramedColors.FilmCrimson else Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.width(40.dp)) // Balances the torch button so the label stays centred.
+            } else {
+                Box(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable(enabled = !busy) { viewModel.cycleAspectRatio() }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(uiState.aspectRatio.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                PhotoSizePicker(uiState.outputSize, !busy && cameraReady) {
+                    viewModel.stopAutoMode()
+                    viewModel.selectOutputSize(it)
+                    controller.setHighResolution(it == PhotoSize.EIGHT_K && !uiState.isNightMode && !uiState.isPanoramaMode)
+                }
+                GlassCircle(
+                    Icons.Rounded.Timer, "Self-timer",
+                    text = if (timerSeconds == 0) null else "${timerSeconds}s",
+                    active = timerSeconds != 0, enabled = !busy,
+                ) { cycleTimer() }
+                GlassCircle(
+                    Icons.Rounded.BurstMode, "Burst",
+                    text = when (burstCount) { 1 -> null; Int.MAX_VALUE -> "∞"; else -> "$burstCount" },
+                    active = burstCount != 1, enabled = !busy,
+                ) { cycleBurst() }
+                GlassCircle(Icons.Rounded.Tune, "All controls", active = showControls, enabled = !busy) {
+                    showControls = !showControls
+                }
             }
         }
 
@@ -864,7 +984,7 @@ fun CameraScreen(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("FRAMED", color = VideoYellow, fontFamily = FramedMono, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text("AIRPIC", color = VideoYellow, fontFamily = FramedMono, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(10.dp))
                         Text(
                             "Enable camera access for composition coaching, Auto-Fit framing, and film development.",
@@ -1429,7 +1549,7 @@ fun CameraScreen(
                 }
             }
 
-            if (showControls && !busy) {
+            if (showControls && !busy && !video) {
                 fun done(action: () -> Unit) { showControls = false; action() }
                 ControlPanel(
                     tiles = buildList {
@@ -1519,6 +1639,7 @@ fun CameraScreen(
             val hintText = when {
                 uiState.isStitchingPanorama -> "Blending seams into ${uiState.outputSize.label} panorama..."
                 uiState.isRecordingPanorama -> "Keep arrow level and tap shutter to finish"
+                video -> if (recording) "Tap the button to stop" else "1080p video · saved to your phone's gallery"
                 uiState.isPanoramaMode -> "${uiState.outputSize.label} Panorama · Pan horizontally after tapping shutter"
                 findingHidden -> "Searching the whole photo for hidden details…"
                 uiState.statusBanner != null -> uiState.statusBanner!!
@@ -1552,35 +1673,37 @@ fun CameraScreen(
 
             val canShoot = hasCameraPermission && cameraReady && !busy && !uiState.isPanoramaMode
             val guiding = uiState.isAutoModeOn || tracking.isActive
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ShotAction(
-                    if (guiding) "Cancel" else "Auto",
-                    if (guiding) Icons.Rounded.Close else Icons.Rounded.AutoAwesome,
-                    canShoot, guiding, Modifier.weight(1f),
+            if (!video) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (guiding) viewModel.clearTracking() else viewModel.startAutoMode(caps.maxZoom)
-                }
-                ShotAction("Pro", Icons.Rounded.WorkspacePremium, canShoot, uiState.isRunningProShot, Modifier.weight(0.9f)) {
-                    launchProShot()
-                }
-                ShotAction("Hidden", Icons.Rounded.ImageSearch, canShoot, findingHidden, Modifier.weight(1.1f)) {
-                    viewModel.clearTracking()
-                    performBestShotCapture(overrideLookId = "clean", hiddenShot = true)
-                }
-                ShotAction("Poses", Icons.Rounded.AccessibilityNew, !busy && !uiState.isPanoramaMode,
-                    uiState.showPosePicker || uiState.activePose != null, Modifier.weight(1.1f)) {
-                    viewModel.togglePosePicker()
+                    ShotAction(
+                        if (guiding) "Cancel" else "Auto",
+                        if (guiding) Icons.Rounded.Close else Icons.Rounded.AutoAwesome,
+                        canShoot, guiding, Modifier.weight(1f),
+                    ) {
+                        if (guiding) viewModel.clearTracking() else viewModel.startAutoMode(caps.maxZoom)
+                    }
+                    ShotAction("Pro", Icons.Rounded.WorkspacePremium, canShoot, uiState.isRunningProShot, Modifier.weight(0.9f)) {
+                        launchProShot()
+                    }
+                    ShotAction("Hidden", Icons.Rounded.ImageSearch, canShoot, findingHidden, Modifier.weight(1.1f)) {
+                        viewModel.clearTracking()
+                        performBestShotCapture(overrideLookId = "clean", hiddenShot = true)
+                    }
+                    ShotAction("Poses", Icons.Rounded.AccessibilityNew, !busy && !uiState.isPanoramaMode,
+                        uiState.showPosePicker || uiState.activePose != null, Modifier.weight(1.1f)) {
+                        viewModel.togglePosePicker()
+                    }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
             ModeSelector(
-                labels = listOf("PHOTO", "NIGHT", "PANO"),
-                selected = if (uiState.isNightMode) 1 else if (uiState.isPanoramaMode) 2 else 0,
+                labels = listOf("VIDEO", "PHOTO", "NIGHT", "PANO"),
+                selected = if (video) 0 else if (uiState.isNightMode) 2 else if (uiState.isPanoramaMode) 3 else 1,
                 enabled = !busy,
             ) { selectMode(it) }
 
@@ -1617,10 +1740,11 @@ fun CameraScreen(
 
                 VideoShutterButton(
                     isReady = tracking.isActive && tracking.isAligned,
-                    isRecordingPano = uiState.isRecordingPanorama,
+                    isRecordingPano = uiState.isRecordingPanorama || recording,
+                    isVideoMode = video,
                     isNightMode = uiState.isNightMode,
                     isCapturing = uiState.isCapturing || uiState.isRunningProShot || uiState.isStitchingPanorama,
-                    enabled = burstProgress != null || (hasCameraPermission && cameraReady && !uiState.isCapturing && !uiState.isRunningProShot && !uiState.isStitchingPanorama),
+                    enabled = shutterEnabled,
                     onClick = {
                         showControls = false
                         onShutter()
@@ -1675,6 +1799,7 @@ private fun VideoShutterButton(
     isReady: Boolean,
     isRecordingPano: Boolean = false,
     isNightMode: Boolean = false,
+    isVideoMode: Boolean = false,
     isCapturing: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -1698,6 +1823,7 @@ private fun VideoShutterButton(
     val fillColor by animateColorAsState(
         targetValue = when {
             isRecordingPano -> FramedColors.FilmCrimson
+            isVideoMode -> FramedColors.FilmCrimson
             isReady -> Color(0xFFF3F8F4)
             isNightMode -> Color(0xFFF7E5A8)
             else -> Color(0xFFE6E6E8)
