@@ -1,5 +1,6 @@
 package app.framed.camera.gl
 
+import app.framed.camera.model.PhotoSize
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
@@ -82,11 +83,12 @@ object OffscreenFilmRenderer {
         val source = PhotoSource(File(project.originalPath), project.exif.mirrorHorizontal)
         val crop = cropBounds(source.width, source.height, recipe.finish)
         val edge = recipe.finish.outputSize.longEdge
-        val (w, h) = computeOutputDimensions(crop.w.roundToInt(), crop.h.roundToInt(), edge, true, edge)
+        val full = recipe.finish.outputSize == PhotoSize.FULL
+        val (w, h) = computeOutputDimensions(crop.w.roundToInt(), crop.h.roundToInt(), edge, !full, edge)
         @Suppress("DEPRECATION")
         val decoder = BitmapRegionDecoder.newInstance(source.file.path, false) ?: error("Cannot open photo")
         try {
-            PrintBorderComposer.compose(w, h, recipe, project.exif, edge) { canvas, width, height ->
+            PrintBorderComposer.compose(w, h, recipe, project.exif, edge.takeUnless { full }) { canvas, width, height ->
                 val pad = padding(width, recipe.effects.motion)
                 val limit = TILE + pad * 2
                 val transform = Matrix(source.upright).apply {

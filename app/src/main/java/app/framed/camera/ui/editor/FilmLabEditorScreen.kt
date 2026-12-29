@@ -1,5 +1,6 @@
 package app.framed.camera.ui.editor
 
+import app.framed.camera.model.PhotoSize
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -215,7 +216,8 @@ fun FilmLabEditorScreen(
                     Text("%.1f MP · %d × %d".format(exif.width.toLong() * exif.height / 1_000_000f,
                         exif.width, exif.height), color = Color.White, fontSize = 12.sp, maxLines = 1)
                     val sourceEdge = maxOf(crop.w, crop.h).roundToInt()
-                    Text(if (sourceEdge + 1 < size.longEdge) "$sourceEdge → ${size.longEdge} px · Upscaled"
+                    Text(if (size == PhotoSize.FULL) "Full size export"
+                        else if (sourceEdge + 1 < size.longEdge) "$sourceEdge → ${size.longEdge} px · Upscaled"
                         else "${size.longEdge} px export",
                         color = Color.White.copy(alpha = 0.62f), fontSize = 10.sp)
                 }

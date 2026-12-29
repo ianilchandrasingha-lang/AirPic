@@ -213,13 +213,15 @@ data class EffectsParams(
 
 @Serializable
 enum class PhotoSize(val label: String, val longEdge: Int) {
+    /** The camera's own resolution, never enlarged. Capped near 64 MP so exports fit in memory. */
+    FULL("Full", 9248),
     FOUR_K("4K", 3840),
     EIGHT_K("8K", 7680),
 }
 
 @Serializable
 data class FinishParams(
-    val outputSize: PhotoSize = PhotoSize.FOUR_K,
+    val outputSize: PhotoSize = PhotoSize.FULL,
     val hiddenOptions: List<app.framed.camera.coaching.NormalizedBox> = emptyList(),
     val proCrop: app.framed.camera.coaching.NormalizedBox? = null,
     val borderStyle: BorderStyle = BorderStyle.PLAIN,

@@ -163,7 +163,7 @@ class PhotoRepository(
         oriented.recycle()
 
         val initialRecipe = EditRecipe(
-            finish = FinishParams(aspectRatio = AspectRatio.ORIGINAL, outputSize = if (AppPreferences(context).eightK) PhotoSize.EIGHT_K else PhotoSize.FOUR_K),
+            finish = FinishParams(aspectRatio = AspectRatio.ORIGINAL, outputSize = AppPreferences(context).photoSize),
         )
         val entity = PhotoProjectEntity(
             id = id,
@@ -218,6 +218,20 @@ class PhotoRepository(
             }
         }
         prefs.edit().putBoolean("auto_looks_removed", true).apply()
+    }
+
+    /** Photos taken while 4K was the default would still be shrunk on save; switch them to Full. */
+    suspend fun useFullSize() = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences("airpic_migrations", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("full_size_default", false)) return@withContext
+        dao.observeAll().first().forEach { entity ->
+            val project = runCatching { entity.toDomain() }.getOrNull() ?: return@forEach
+            val finish = project.recipe.finish
+            if (finish.outputSize == PhotoSize.FOUR_K) {
+                updateRecipe(project.id, project.recipe.copy(finish = finish.copy(outputSize = PhotoSize.FULL)))
+            }
+        }
+        prefs.edit().putBoolean("full_size_default", true).apply()
     }
 
     suspend fun deleteProject(projectId: String) = withContext(Dispatchers.IO) {

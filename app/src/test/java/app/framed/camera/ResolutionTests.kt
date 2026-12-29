@@ -34,8 +34,8 @@ class ResolutionTests {
         assertFalse(ranked.first().supportsMaxResMode)
     }
 
-    @Test fun resolutionSelectionPersistsAndLegacyProjectsDefaultTo4K() {
-        assertEquals(PhotoSize.FOUR_K, Json.decodeFromString<FinishParams>("{}").outputSize)
+    @Test fun resolutionSelectionPersistsAndUnsetProjectsDefaultToFull() {
+        assertEquals(PhotoSize.FULL, Json.decodeFromString<FinishParams>("{}").outputSize)
         val params = FinishParams(outputSize = PhotoSize.EIGHT_K, proCrop = NormalizedBox(0.1f, 0.2f, 0.7f, 0.8f))
         assertEquals(params, Json.decodeFromString<FinishParams>(Json.encodeToString(params)))
         val crop = OffscreenFilmRenderer.cropBounds(9000, 12000, params)
@@ -46,7 +46,7 @@ class ResolutionTests {
     }
 
     @Test fun tiledOutputSupports8KWithout4096Clamp() {
-        for (size in PhotoSize.entries) {
+        for (size in listOf(PhotoSize.FOUR_K, PhotoSize.EIGHT_K)) {
             val edge = size.longEdge
             val dims = OffscreenFilmRenderer.computeOutputDimensions(9000, 12000, edge, true, edge)
             assertEquals(if (size == PhotoSize.EIGHT_K) 5760 to 7680 else 2880 to 3840, dims)

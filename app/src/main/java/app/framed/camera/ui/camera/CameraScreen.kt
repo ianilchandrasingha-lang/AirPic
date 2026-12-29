@@ -637,7 +637,7 @@ fun CameraScreen(
                     LocationTagger.start(context)
                     if (hasCameraPermission) {
                         surfaceTextureRef?.let { st ->
-                            controller.start(st, uiState.isFrontCamera, uiState.rawEnabled, uiState.outputSize == PhotoSize.EIGHT_K && !uiState.isNightMode && !uiState.isPanoramaMode)
+                            controller.start(st, uiState.isFrontCamera, uiState.rawEnabled, uiState.outputSize != PhotoSize.FOUR_K && !uiState.isNightMode && !uiState.isPanoramaMode)
                         }
                     }
                 }
@@ -726,7 +726,7 @@ fun CameraScreen(
             if (pano) night = false
         }
         controller.setNightMode(night)
-        controller.setHighResolution(!night && !pano && uiState.outputSize == PhotoSize.EIGHT_K)
+        controller.setHighResolution(!night && !pano && uiState.outputSize != PhotoSize.FOUR_K)
     }
 
     fun enterVideoMode() {
@@ -836,7 +836,7 @@ fun CameraScreen(
                 PhotoSizePicker(uiState.outputSize, !busy && cameraReady) {
                     viewModel.stopAutoMode()
                     viewModel.selectOutputSize(it)
-                    controller.setHighResolution(it == PhotoSize.EIGHT_K && !uiState.isNightMode && !uiState.isPanoramaMode)
+                    controller.setHighResolution(it != PhotoSize.FOUR_K && !uiState.isNightMode && !uiState.isPanoramaMode)
                 }
                 GlassCircle(
                     Icons.Rounded.Timer, "Self-timer",
@@ -945,7 +945,7 @@ fun CameraScreen(
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                         surfaceTextureRef = st
-                                        controller.start(st, uiState.isFrontCamera, uiState.rawEnabled, uiState.outputSize == PhotoSize.EIGHT_K && !uiState.isNightMode && !uiState.isPanoramaMode)
+                                        controller.start(st, uiState.isFrontCamera, uiState.rawEnabled, uiState.outputSize != PhotoSize.FOUR_K && !uiState.isNightMode && !uiState.isPanoramaMode)
                                         applyCenterCropTransform(
                                             this@apply,
                                             w,
@@ -1652,9 +1652,12 @@ fun CameraScreen(
                 uiState.isNightMode -> "Night Mode · 6-frame low-light stack active"
                 uiState.activePose != null -> uiState.activePose!!.tip
                 uiState.isRunningProShot -> "Finding the best composition…"
-                currentZoomState > 1.05f && jpegSize != null &&
+                currentZoomState > 1.05f && jpegSize != null && uiState.outputSize != PhotoSize.FULL &&
                     maxOf(jpegSize!!.width, jpegSize!!.height) / currentZoomState < uiState.outputSize.longEdge ->
                     "%.1f× · %s export · Zoom out for finer detail".format(currentZoomState, uiState.outputSize.label)
+                uiState.outputSize == PhotoSize.FULL && jpegSize != null ->
+                    "Full resolution · %d × %d · %.0f MP".format(
+                        jpegSize!!.width, jpegSize!!.height, jpegSize!!.width.toLong() * jpegSize!!.height / 1_000_000f)
                 uiState.outputSize == PhotoSize.EIGHT_K && jpegSize != null ->
                     if (maxOf(jpegSize!!.width, jpegSize!!.height) < PhotoSize.EIGHT_K.longEdge)
                         "8K export · Upscaled from ${jpegSize!!.width} × ${jpegSize!!.height}"

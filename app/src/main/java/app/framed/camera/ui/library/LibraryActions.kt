@@ -36,11 +36,11 @@ const val MAX_SHARE = 20
 private val renderLock = Mutex()
 
 /** Screen-sized preview with the photo's look and crop applied. */
-suspend fun renderViewerImage(project: PhotoProject): Bitmap = renderLock.withLock {
+suspend fun renderViewerImage(project: PhotoProject, maxEdge: Int = 2048): Bitmap = renderLock.withLock {
     val source = withContext(Dispatchers.IO) {
-        PhotoSource(File(project.originalPath), project.exif.mirrorHorizontal).preview(2048)
+        PhotoSource(File(project.originalPath), project.exif.mirrorHorizontal).preview(maxEdge)
     }
-    OffscreenFilmRenderer.renderToBitmap(source, project.recipe, 2048)
+    OffscreenFilmRenderer.renderToBitmap(source, project.recipe, maxEdge)
         .also { if (it !== source) source.recycle() }
 }
 
@@ -148,7 +148,7 @@ class LibraryState(
                         done++
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) { // Includes running out of memory on very large photos.
                         failed++
                     }
                 }

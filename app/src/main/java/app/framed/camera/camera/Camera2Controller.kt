@@ -891,7 +891,7 @@ class Camera2Controller(
         val generation = ++sessionGeneration
         val output = activeOutput
         val bestJpeg = output?.maxOutputSize
-            ?: chooseBest43Size(map.getOutputSizes(ImageFormat.JPEG).orEmpty(), maxPixels = 20_000_000)
+            ?: chooseBest43Size(map.getOutputSizes(ImageFormat.JPEG).orEmpty(), maxPixels = if (highResolution) Int.MAX_VALUE else 20_000_000)
             ?: error("No JPEG output available")
         val maximum = output?.supportsMaxResMode == true
         // RAW and JPEG in the same request must use the same pixel mode.

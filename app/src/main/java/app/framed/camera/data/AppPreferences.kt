@@ -1,5 +1,6 @@
 package app.framed.camera.data
 
+import app.framed.camera.model.PhotoSize
 import android.content.Context
 import app.framed.camera.model.GridOverlayMode
 
@@ -10,9 +11,9 @@ class AppPreferences(context: Context) {
         get() = prefs.getString("gemini_api_key", "").orEmpty()
         set(value) = prefs.edit().putString("gemini_api_key", value.trim()).apply()
 
-    var eightK: Boolean
-        get() = prefs.getBoolean("eight_k", false)
-        set(value) = prefs.edit().putBoolean("eight_k", value).apply()
+    var photoSize: PhotoSize
+        get() = PhotoSize.entries.firstOrNull { it.name == prefs.getString("photo_size", null) } ?: PhotoSize.FULL
+        set(value) = prefs.edit().putString("photo_size", value.name).apply()
 
     var frameEnabled: Boolean
         get() = prefs.getBoolean("frame_enabled", true)

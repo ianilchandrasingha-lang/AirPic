@@ -30,6 +30,7 @@ class FramedApplication : Application() {
         clearOldTempFiles()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             runCatching { photoRepository.removeAutoLooks() }
+            runCatching { photoRepository.useFullSize() }
         }
     }
 

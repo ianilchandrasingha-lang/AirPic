@@ -72,7 +72,7 @@ data class CameraUiState(
     val isAutoModeOn: Boolean = false,
     val isScanningAutoFrame: Boolean = false,
     val frameEnabled: Boolean = true,
-    val outputSize: PhotoSize = PhotoSize.FOUR_K,
+    val outputSize: PhotoSize = PhotoSize.FULL,
     val isRunningProShot: Boolean = false,
     val isDrawingYourFrame: Boolean = false,
     val activePose: PoseGuide? = null,
@@ -125,7 +125,7 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
         CameraUiState(
             rawEnabled = prefs.rawCaptureEnabled,
             frameEnabled = prefs.frameEnabled,
-            outputSize = if (prefs.eightK) PhotoSize.EIGHT_K else PhotoSize.FOUR_K,
+            outputSize = prefs.photoSize,
             autoCatchBestShot = prefs.autoCatchBestShot,
             gridMode = prefs.gridOverlayMode,
         ),
@@ -330,7 +330,7 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectOutputSize(size: PhotoSize) {
-        prefs.eightK = size == PhotoSize.EIGHT_K
+        prefs.photoSize = size
         _cameraUi.value = _cameraUi.value.copy(outputSize = size)
     }
 
@@ -628,7 +628,7 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             runCatching {
                 val stitchedBytes = PanoramaStitcher4K.stitchJpegs(
-                    targetEdge = size.longEdge,
+                    targetEdge = minOf(size.longEdge, PhotoSize.EIGHT_K.longEdge),
                     framesJpeg = framesJpeg,
                     isFrontCamera = isFrontCamera,
                 )

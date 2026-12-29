@@ -431,6 +431,22 @@ private fun ZoomablePhoto(photo: PhotoProject, active: Boolean, onZoomChange: (B
             null // Keep showing the thumbnail.
         }
     }
+    // Zooming in swaps to a much sharper render; it is dropped again on leaving the page.
+    var sharp by remember { mutableStateOf<Bitmap?>(null) }
+    val wantsDetail = active && scale > 1f
+    LaunchedEffect(photo.id, photo.recipe, wantsDetail) {
+        if (!wantsDetail) {
+            if (!active) sharp = null
+        } else if (sharp == null) {
+            sharp = try {
+                renderViewerImage(photo, 4096)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                null
+            }
+        }
+    }
     LaunchedEffect(active) {
         if (!active) {
             scale = 1f
@@ -476,7 +492,7 @@ private fun ZoomablePhoto(photo: PhotoProject, active: Boolean, onZoomChange: (B
                 }
             },
     ) {
-        val bitmap = rendered
+        val bitmap = sharp ?: rendered
         if (bitmap != null) {
             Image(bitmap.asImageBitmap(), "Photo", modifier = modifier, contentScale = ContentScale.Fit)
         } else {
