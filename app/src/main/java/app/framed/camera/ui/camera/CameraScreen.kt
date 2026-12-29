@@ -734,7 +734,8 @@ fun CameraScreen(
         showControls = false
         viewModel.setVideoMode(true)
         if (uiState.flashMode != FlashMode.OFF && uiState.flashMode != FlashMode.TORCH) {
-            controller.setFlashMode(viewModel.toggleTorch().also { viewModel.toggleTorch() })
+            viewModel.toggleTorch() // Auto/On means nothing for video: go to Off.
+            controller.setFlashMode(viewModel.toggleTorch())
         }
         val wanted = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (android.os.Build.VERSION.SDK_INT <= 28) wanted += Manifest.permission.WRITE_EXTERNAL_STORAGE

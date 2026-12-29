@@ -248,7 +248,13 @@ class Camera2Controller(
             onVideoFinished = onFinished
             recorderStarted = false
             runCatching { beginRecording(file, withAudio, location) }
-                .onFailure { finishRecording(failed = true) }
+                .onFailure {
+                    finishRecording(failed = true)
+                    // The preview session may already be closed; bring it back.
+                    captureSession?.close()
+                    captureSession = null
+                    if (cameraDevice != null && previewTexture != null) prepareSession()
+                }
         }
     }
 
