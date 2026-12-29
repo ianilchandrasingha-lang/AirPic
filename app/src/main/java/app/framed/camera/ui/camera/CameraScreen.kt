@@ -256,7 +256,7 @@ fun CameraScreen(
 
         val captureZoom = currentZoomState
         val selectedCrop = overrideCropBox ?: if (!hiddenShot) viewModel.currentAutoCrop(currentZoomState) else null
-        val suggestedLook = overrideLookId ?: if (tracking.isActive) tracking.suggestedLookId else "clean"
+        val suggestedLook = overrideLookId ?: "raw"
         val aspect = uiState.aspectRatio
         val outputSize = uiState.outputSize
         val frameEnabled = uiState.frameEnabled
@@ -303,7 +303,7 @@ fun CameraScreen(
 
     suspend fun takeBurst(total: Int) {
         val ui = viewModel.cameraUi.value
-        val lookId = if (tracking.isActive) tracking.suggestedLookId else "clean"
+        val lookId = "raw"
         val zoom = currentZoomState
         val crop = viewModel.currentAutoCrop(zoom)
         var taken = 0
@@ -468,7 +468,7 @@ fun CameraScreen(
                             exif = captured.exif,
                             aspectRatio = uiState.aspectRatio,
                             isFrontCamera = captured.isFrontCamera,
-                            initialLookId = "dusk",
+                            initialLookId = "raw",
                             outputSize = uiState.outputSize,
                         )
                         viewModel.stopAutoMode()
@@ -1692,7 +1692,7 @@ fun CameraScreen(
                     }
                     ShotAction("Hidden", Icons.Rounded.ImageSearch, canShoot, findingHidden, Modifier.weight(1.1f)) {
                         viewModel.clearTracking()
-                        performBestShotCapture(overrideLookId = "clean", hiddenShot = true)
+                        performBestShotCapture(hiddenShot = true)
                     }
                     ShotAction("Poses", Icons.Rounded.AccessibilityNew, !busy && !uiState.isPanoramaMode,
                         uiState.showPosePicker || uiState.activePose != null, Modifier.weight(1.1f)) {

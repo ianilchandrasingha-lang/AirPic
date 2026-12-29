@@ -639,7 +639,7 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
                     exif = exif.copy(lensLabel = "${size.label} Panorama"),
                     aspectRatio = AspectRatio.ORIGINAL,
                     isFrontCamera = false,
-                    initialLookId = "clean",
+                    initialLookId = "raw",
                 )
                 _cameraUi.value = _cameraUi.value.copy(
                     isStitchingPanorama = false,
@@ -808,7 +808,7 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
         val current = _editorUi.value
         commitRecipeChange(
             EditRecipe(
-                filmLookId = "clean",
+                filmLookId = "raw",
                 finish = current.recipe.finish.copy(borderStyle = BorderStyle.PLAIN, dateStampEnabled = false, hiddenCrop = null, proCrop = null),
             ),
         )

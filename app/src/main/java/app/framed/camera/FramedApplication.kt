@@ -1,5 +1,6 @@
 package app.framed.camera
 
+import kotlinx.coroutines.launch
 import android.app.Application
 import androidx.room.Room
 import app.framed.camera.data.AppPreferences
@@ -27,6 +28,9 @@ class FramedApplication : Application() {
         ).build()
         photoRepository = PhotoRepository(applicationContext, database.photoProjectDao())
         clearOldTempFiles()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { photoRepository.removeAutoLooks() }
+        }
     }
 
     /** Shared copies pile up in the cache. Keep recent ones: the receiving app may still be reading. */

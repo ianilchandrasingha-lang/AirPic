@@ -1,5 +1,6 @@
 package app.framed.camera.data
 
+import kotlinx.coroutines.flow.first
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -72,7 +73,7 @@ class PhotoRepository(
         exif: PhotoExifMetadata,
         aspectRatio: AspectRatio,
         isFrontCamera: Boolean = false,
-        initialLookId: String = "clean",
+        initialLookId: String = "raw",
         frameEnabled: Boolean = AppPreferences(context).frameEnabled,
         hiddenShot: Boolean = false,
         outputSize: PhotoSize,
@@ -101,26 +102,8 @@ class PhotoRepository(
                 outputSize = outputSize,
             ),
         )
-        val selected = if (hiddenCrop != null) {
-            val region = app.framed.camera.gl.OffscreenFilmRenderer.cropForFinish(oriented, stock.finish)
-            try {
-                AiProGradeEngine.buildHistogramAdaptiveFallback(region, stock.finish).first().recipe.copy(finish = stock.finish)
-            } finally {
-                if (region !== oriented) region.recycle()
-            }
-        } else stock
-        // Preserve fine edges on zoomed shots. Keep adjustments editable and suppress added grain.
-        val box = hiddenCrop ?: autoCropNormBox
-        val scale = captureZoom / (box?.let { maxOf(it.width, it.height) } ?: 1f)
-        val initialRecipe = if (scale > 1.15f) {
-            val noisy = (exif.iso ?: 100) >= 640
-            selected.copy(
-                light = selected.light.copy(sharpen = if (noisy) 0.14f else 0.26f,
-                    texture = if (noisy) 0f else 0.08f, colorNoise = if (noisy) 0.4f else 0.12f,
-                    denoise = if (noisy) 0.24f else 0.04f),
-                effects = selected.effects.copy(grainAmount = minOf(selected.effects.grainAmount, 0.06f)),
-            )
-        } else selected
+        // New photos are left as the camera took them; looks are only added in the editor.
+        val initialRecipe = stock
         val thumbFile = File(thumbsDir, "$id.jpg")
         val thumbSource = if (hiddenCrop == null && autoCropNormBox == null) oriented else {
             app.framed.camera.gl.OffscreenFilmRenderer.cropForFinish(oriented, initialRecipe.finish)
@@ -209,6 +192,33 @@ class PhotoRepository(
             )
             dao.update(updated)
         }
+
+    /**
+     * Earlier versions added a look to every camera shot. Reset the ones still exactly as added,
+     * keeping the crop and frame. Anything adjusted by hand is left alone.
+     */
+    suspend fun removeAutoLooks() = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences("airpic_migrations", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("auto_looks_removed", false)) return@withContext
+        dao.observeAll().first().forEach { entity ->
+            val project = runCatching { entity.toDomain() }.getOrNull() ?: return@forEach
+            val recipe = project.recipe
+            if (project.isImported || recipe.filmLookId !in setOf("clean", "dusk")) return@forEach
+            val added = FilmLookCatalog.byId(recipe.filmLookId)
+            // Zoomed shots also had detail settings changed, so those fields are not compared.
+            val light = recipe.light.copy(
+                sharpen = added.defaultLight.sharpen, texture = added.defaultLight.texture,
+                colorNoise = added.defaultLight.colorNoise, denoise = added.defaultLight.denoise,
+            )
+            val effects = recipe.effects.copy(grainAmount = added.defaultEffects.grainAmount)
+            if (recipe.lookIntensity == 1f && recipe.color == added.defaultColor &&
+                light == added.defaultLight && effects == added.defaultEffects
+            ) {
+                updateRecipe(project.id, EditRecipe(finish = recipe.finish))
+            }
+        }
+        prefs.edit().putBoolean("auto_looks_removed", true).apply()
+    }
 
     suspend fun deleteProject(projectId: String) = withContext(Dispatchers.IO) {
         val existing = dao.getById(projectId) ?: return@withContext
