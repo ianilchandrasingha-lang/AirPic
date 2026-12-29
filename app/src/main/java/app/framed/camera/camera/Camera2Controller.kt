@@ -819,6 +819,7 @@ class Camera2Controller(
                     rawReader?.surface?.let { builder.addTarget(it) }
                 }
                 applyCommonControls(builder, isStillCapture = true)
+                applyStillQuality(builder)
                 builder.set(CaptureRequest.JPEG_QUALITY, 98.toByte())
                 builder.set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation())
 
@@ -1135,6 +1136,25 @@ class Camera2Controller(
             applyCommonControls(builder, isStillCapture = false)
             session.setRepeatingRequest(builder.build(), previewCaptureCallback, backgroundHandler)
         }.isSuccess
+    }
+
+    /**
+     * Asks for the phone's best still processing. On Pixels, zero-shutter-lag is what lets other
+     * apps receive HDR+ photos; phones without it ignore the request.
+     */
+    private fun applyStillQuality(builder: CaptureRequest.Builder) {
+        val chars = activeCharacteristics ?: return
+        val manual = isManualMode && _capabilities.value.supportsManualSensor
+        builder.set(CaptureRequest.CONTROL_ENABLE_ZSL, !manual && flashMode != FlashMode.ON && !aeAwbLockedForPano)
+        fun best(available: IntArray?, wanted: Int, key: CaptureRequest.Key<Int>) {
+            if (available?.contains(wanted) == true) builder.set(key, wanted)
+        }
+        best(chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
+            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY, CaptureRequest.NOISE_REDUCTION_MODE)
+        best(chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES),
+            CaptureRequest.EDGE_MODE_HIGH_QUALITY, CaptureRequest.EDGE_MODE)
+        best(chars.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES),
+            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE)
     }
 
     private fun applyCommonControls(

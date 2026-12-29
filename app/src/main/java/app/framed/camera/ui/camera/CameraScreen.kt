@@ -241,7 +241,7 @@ fun CameraScreen(
     fun performBestShotCapture(
         overrideLookId: String? = null,
         overrideCropBox: NormalizedBox? = null,
-        burstFrames: Int = 3,
+        burstFrames: Int = 1, // One processed shot; picking among several adds delay and shake.
         hiddenShot: Boolean = false,
     ) {
         if (!hasCameraPermission || uiState.isCapturing) return
