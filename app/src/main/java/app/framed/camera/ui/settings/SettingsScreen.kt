@@ -268,6 +268,16 @@ fun SettingsScreen(
                 }
             }
 
+            SettingsCard(title = "Cameras found") {
+                val cameraContext = LocalContext.current
+                val cameras = remember {
+                    app.framed.camera.camera.Lenses.describe(
+                        cameraContext.getSystemService(android.content.Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager,
+                    )
+                }
+                Text(cameras, style = MaterialTheme.typography.bodyMedium, color = FramedColors.WarmGray)
+            }
+
             // Privacy Guarantee
             SettingsCard(title = "Privacy & Storage") {
                 Text(

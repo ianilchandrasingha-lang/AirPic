@@ -161,7 +161,10 @@ class Camera2Controller(
     private var manualShutterNs: Long = 8_000_000L // 1/125s
     private var manualIso: Int = 100
     private var evCompensationSteps: Int = 0
-    private var zoomRatio: Float = 1f
+    private var zoomRatio: Float = 1f // As shown to the user: below 1 means ultra-wide.
+    private val mainCameraId by lazy { Lenses.mainId(cameraManager) }
+    private var wideLens: WideLens? = null
+    private var wideSearched = false
     private var flashMode: FlashMode = FlashMode.OFF
     private var wbPreset: WhiteBalancePreset = WhiteBalancePreset.AUTO
 
@@ -399,6 +402,7 @@ class Camera2Controller(
         zoomRatio = ratio.coerceIn(caps.minZoom, caps.maxZoom)
         _telemetry.value = _telemetry.value.copy(zoomRatio = zoomRatio)
         backgroundHandler?.post { updateRepeatingPreview() }
+        scheduleLensCheck()
     }
 
     fun setFlashMode(mode: FlashMode) {
@@ -456,10 +460,45 @@ class Camera2Controller(
         }
     }
 
+    private fun wantsWide(): Boolean = !isFront && wideLens != null && zoomRatio < 0.995f
+
+    private fun targetCameraId(): String? = if (wantsWide()) wideLens?.cameraId else findCameraId(isFront)
+
+    /** Full-resolution output of the main camera, or null for the standard one. */
+    private fun pickOutput(): RankedCameraSensor? {
+        if (!highResolution || isFront || videoMode || wantsWide()) return null
+        // The maximum-resolution sensor mode can't zoom, so it is only used at 1x.
+        val atOne = abs(zoomRatio - 1f) < 0.005f
+        return rankedOutputs.drop(candidateIndex).firstOrNull { !it.supportsMaxResMode || atOne }
+    }
+
+    /** How much wider the open camera is than the main one. */
+    private fun lensFactor(): Float = wideLens?.takeIf { it.cameraId == activeCameraId }?.factor ?: 1f
+
+    /** The zoom to ask of the open camera. */
+    private fun hardwareZoom(): Float {
+        val range = activeCharacteristics?.let { Lenses.zoomRange(it) } ?: return zoomRatio
+        return (zoomRatio / lensFactor()).coerceIn(range.lower, range.upper)
+    }
+
+    private val lensCheck = Runnable {
+        // Never switch in the middle of a shot or a recording.
+        if (cameraDevice == null || previewTexture == null || recorder != null || pendingCaptureCallback != null) return@Runnable
+        val output = pickOutput()
+        if (output != activeOutput || activeCameraId != (output?.cameraId ?: targetCameraId())) configureSelectedOutput()
+    }
+
+    /** Waits for the zoom gesture to settle before changing lens or sensor mode. */
+    private fun scheduleLensCheck() {
+        val handler = backgroundHandler ?: return
+        handler.removeCallbacks(lensCheck)
+        handler.postDelayed(lensCheck, 200L)
+    }
+
     private fun configureSelectedOutput() {
         _isReady.value = false
-        val target = if (highResolution && !isFront && !videoMode) rankedOutputs.getOrNull(candidateIndex) else null
-        if (cameraDevice != null && activeCameraId == (target?.cameraId ?: findCameraId(isFront))) {
+        val target = pickOutput()
+        if (cameraDevice != null && activeCameraId == (target?.cameraId ?: targetCameraId())) {
             captureSession?.close()
             captureSession = null
             activeOutput = target
@@ -490,6 +529,14 @@ class Camera2Controller(
             candidateIndex++
             activeOutput = null
             backgroundHandler?.post { if (previewTexture != null) configureSelectedOutput() }
+        } else if (wideLens != null && activeCameraId == wideLens?.cameraId && previewTexture != null) {
+            // A probed camera that won't open: drop it and stay on the main one.
+            wideLens = null
+            zoomRatio = 1f
+            backgroundHandler?.post {
+                closeCameraInternal()
+                if (previewTexture != null) openCameraInternal()
+            }
         } else {
             _cameraError.value = message
             val callback = onProReady
@@ -648,6 +695,7 @@ class Camera2Controller(
         isManualMode = false
 
         backgroundHandler?.post { updateRepeatingPreview() }
+        scheduleLensCheck()
         triggerTapToFocus(targetNormX, targetNormY)
         return clampedZoom
     }
@@ -816,10 +864,15 @@ class Camera2Controller(
 
         if (rankedOutputs.isEmpty()) {
             rankedOutputs = runCatching { BestCameraSelector.rankedRearCameras(cameraManager) }.getOrDefault(emptyList())
+                .filter { it.cameraId == mainCameraId && it.physicalCameraId == null }
             _bestRearSensor.value = rankedOutputs.firstOrNull()
         }
-        activeOutput = if (highResolution && !isFront && !videoMode) rankedOutputs.getOrNull(candidateIndex) else null
-        val targetId = activeOutput?.cameraId ?: findCameraId(isFront)
+        if (!wideSearched) {
+            wideSearched = true
+            wideLens = Lenses.findWide(cameraManager)
+        }
+        activeOutput = pickOutput()
+        val targetId = activeOutput?.cameraId ?: targetCameraId()
         if (targetId == null) {
             rejectOutput("No camera hardware found on this device")
             return
@@ -1032,6 +1085,7 @@ class Camera2Controller(
                 _jpegSize.value = bestJpeg
                 _cameraError.value = null
                 _isReady.value = true
+                scheduleLensCheck() // The zoom may have moved while this was opening.
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
@@ -1157,12 +1211,12 @@ class Camera2Controller(
 
         // Smooth zoom
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
-        } else if (chars != null && zoomRatio > 1f) {
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, hardwareZoom())
+        } else if (chars != null && hardwareZoom() > 1f) {
             val sensorRect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             if (sensorRect != null) {
-                val cropW = (sensorRect.width() / zoomRatio).toInt()
-                val cropH = (sensorRect.height() / zoomRatio).toInt()
+                val cropW = (sensorRect.width() / hardwareZoom()).toInt()
+                val cropH = (sensorRect.height() / hardwareZoom()).toInt()
                 val left = (sensorRect.width() - cropW) / 2
                 val top = (sensorRect.height() - cropH) / 2
                 builder.set(CaptureRequest.SCALER_CROP_REGION, Rect(left, top, left + cropW, top + cropH))
@@ -1198,7 +1252,7 @@ class Camera2Controller(
         val apertureUsed = result.get(CaptureResult.LENS_APERTURE) ?: caps.aperture
         val shutterUsed = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.shutterNs
         val isoUsed = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.iso
-        val focal35 = (caps.focalLength35mm * zoomRatio).roundToInt().coerceIn(13, 400)
+        val focal35 = (caps.focalLength35mm * zoomRatio / lensFactor()).roundToInt().coerceIn(13, 400)
 
         val exif = PhotoExifMetadata(
             focalLengthMm = focalUsed,
@@ -1234,7 +1288,7 @@ class Camera2Controller(
             result: TotalCaptureResult,
         ) {
             // Match tracking to camera output, not the slider while a lens change is pending.
-            previewZoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            previewZoom = lensFactor() * if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: zoomRatio
             } else {
                 val sensor = activeCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
@@ -1245,7 +1299,7 @@ class Camera2Controller(
             val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.iso
             val aperture = result.get(CaptureResult.LENS_APERTURE) ?: _capabilities.value.aperture
             val af = result.get(CaptureResult.CONTROL_AF_STATE) ?: CaptureResult.CONTROL_AF_STATE_INACTIVE
-            val focal35 = (_capabilities.value.focalLength35mm * zoomRatio).roundToInt()
+            val focal35 = (_capabilities.value.focalLength35mm * zoomRatio / lensFactor()).roundToInt()
             _telemetry.value = LiveTelemetry(
                 shutterNs = shutter,
                 iso = iso,
@@ -1263,11 +1317,10 @@ class Camera2Controller(
         val supportsManual = capsArr.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
         val supportsFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
-        val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: Range(1f, 4f)
-        } else {
-            val maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 4f
-            Range(1f, maxDigital.coerceAtLeast(1f))
+        val wide = wideLens?.takeIf { chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
+        val zoomRange = if (wide == null) Lenses.zoomRange(chars) else {
+            val main = Lenses.zoomRange(cameraManager.getCameraCharacteristics(mainCameraId ?: id))
+            Range(wide.factor, main.upper)
         }
 
         val evRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(-12, 12)
@@ -1339,7 +1392,7 @@ class Camera2Controller(
 
     private fun findCameraId(front: Boolean): String? {
         if (!front) {
-            _bestRearSensor.value?.let { return it.cameraId }
+            mainCameraId?.let { return it }
         }
         val desiredFacing = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
         var fallback: String? = null

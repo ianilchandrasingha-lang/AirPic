@@ -1,5 +1,6 @@
 package app.framed.camera.ui.camera
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import app.framed.camera.VolumeShutter
 import app.framed.camera.data.LocationTagger
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1448,45 +1449,13 @@ fun CameraScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        // Frosted pill: .5x  1x  2x  4.5x  9x
-                        Row(
-                            modifier = Modifier
-                                .liquidGlass(CircleShape)
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ZoomPill(
+                            zoom = currentZoomState,
+                            minZoom = caps.minZoom,
+                            maxZoom = if (uiState.isAutoModeOn) minOf(3f, caps.maxZoom) else caps.maxZoom,
                         ) {
-                            val zoomStops = listOf(0.5f, 1.0f, 2.0f, 4.5f, 9.0f)
-                                .filter { it in caps.minZoom..caps.maxZoom && (!uiState.isAutoModeOn || it <= 3f) }
-                            zoomStops.forEach { z ->
-                                val clampedTarget = z.coerceIn(caps.minZoom, caps.maxZoom)
-                                val isSelected = abs(currentZoomState - clampedTarget) < (if (z >= 4f) 0.8f else 0.28f)
-                                val label = when (z) {
-                                    0.5f -> ".5x"
-                                    1.0f -> "1x"
-                                    2.0f -> "2x"
-                                    4.5f -> "4.5x"
-                                    else -> "9x"
-                                }
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(width = 36.dp, height = 30.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isSelected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
-                                        .clickable {
-                                            currentZoomState = clampedTarget
-                                            controller.setZoomRatio(clampedTarget)
-                                        },
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) VideoYellow else Color.White.copy(alpha = 0.82f),
-                                    )
-                                }
-                            }
+                            currentZoomState = it
+                            controller.setZoomRatio(it)
                         }
 
                         // Right circular icon button beside zoom pill:
@@ -1764,6 +1733,81 @@ fun CameraScreen(
                     Icons.Rounded.Cameraswitch, "Switch camera", size = 52,
                     enabled = hasCameraPermission && !busy,
                 ) { flipCamera() }
+            }
+        }
+    }
+}
+
+private fun zoomLabel(zoom: Float): String =
+    "%.1f".format(java.util.Locale.US, zoom).removeSuffix(".0").removePrefix("0") + "x"
+
+/** Tap a stop to jump there, or slide left and right across the pill for anything in between. */
+@Composable
+private fun ZoomPill(zoom: Float, minZoom: Float, maxZoom: Float, onZoom: (Float) -> Unit) {
+    val currentZoom by rememberUpdatedState(zoom)
+    val change by rememberUpdatedState(onZoom)
+    var sliding by remember { mutableStateOf(false) }
+    val stops = buildList {
+        if (minZoom < 0.95f) add(minZoom)
+        add(1f)
+        if (maxZoom >= 2f) add(2f)
+        if (maxZoom >= 5f) add(5f)
+    }
+    val active = stops.lastOrNull { it <= zoom + 0.01f } ?: stops.first()
+    val span = kotlin.math.ln((maxZoom / minZoom).coerceAtLeast(1.01f))
+
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (sliding) {
+            // Position on the same logarithmic scale the finger moves through.
+            val at = (kotlin.math.ln(zoom / minZoom) / span).coerceIn(0f, 1f)
+            Text(zoomLabel(zoom), color = VideoYellow, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            androidx.compose.foundation.Canvas(Modifier.padding(vertical = 8.dp).size(200.dp, 16.dp)) {
+                for (tick in 0..30) {
+                    val x = size.width * tick / 30f
+                    drawLine(Color.White.copy(alpha = 0.55f), Offset(x, size.height * 0.3f), Offset(x, size.height * 0.7f), 1.dp.toPx())
+                }
+                drawLine(VideoYellow, Offset(size.width * at, 0f), Offset(size.width * at, size.height), 3.dp.toPx())
+            }
+        }
+        Row(
+            modifier = Modifier
+                .liquidGlass(CircleShape)
+                .pointerInput(minZoom, maxZoom) {
+                    var target = 1f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            target = currentZoom
+                            sliding = true
+                        },
+                        onDragEnd = { sliding = false },
+                        onDragCancel = { sliding = false },
+                    ) { event, delta ->
+                        event.consume()
+                        target = (target * kotlin.math.exp(delta / 220.dp.toPx() * span)).coerceIn(minZoom, maxZoom)
+                        change(if (abs(target - 1f) < 0.04f) 1f else target)
+                    }
+                }
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            stops.forEach { stop ->
+                val selected = stop == active
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(width = 42.dp, height = 34.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable { change(stop) },
+                ) {
+                    Text(
+                        text = zoomLabel(if (selected) zoom else stop),
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) VideoYellow else Color.White.copy(alpha = 0.82f),
+                    )
+                }
             }
         }
     }
