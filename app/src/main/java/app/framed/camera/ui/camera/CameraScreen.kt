@@ -1,5 +1,12 @@
 package app.framed.camera.ui.camera
 
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.RawOn
 import androidx.compose.material.icons.rounded.MotionPhotosAuto
@@ -198,6 +205,7 @@ fun CameraScreen(
     var countdown by remember { mutableStateOf<Int?>(null) }
     var burstProgress by remember { mutableStateOf<String?>(null) }
     var stopBurst by remember { mutableStateOf(false) }
+    var holdingShutter by remember { mutableStateOf(false) }
     var sequenceJob by remember { mutableStateOf<Job?>(null) }
 
     // Panorama recording buffers
@@ -265,7 +273,10 @@ fun CameraScreen(
                     if (hiddenShot && saved.recipe.finish.hiddenCrop == null) {
                         android.widget.Toast.makeText(context, "No distinct detail found · Kept the whole photo", android.widget.Toast.LENGTH_LONG).show()
                     }
-                    viewModel.openEditor(saved.id)
+                    viewModel.stopAutoMode()
+                    if (hiddenShot && saved.recipe.finish.hiddenCrop != null) {
+                        android.widget.Toast.makeText(context, "Hidden Shot saved to Library", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -284,19 +295,18 @@ fun CameraScreen(
         val zoom = currentZoomState
         val crop = viewModel.currentAutoCrop(zoom)
         var saved = 0
-        stopBurst = false
         viewModel.setCapturing(true)
         view.keepScreenOn = true // A screen timeout would end a long burst.
         try {
             for (shot in 1..total) {
-                if (stopBurst) break
+                if (stopBurst && shot > 1) break // A quick release still keeps one shot.
                 // Stop before the phone runs out of space; unlimited bursts can be very large.
                 if (context.filesDir.usableSpace < 500L * 1024 * 1024) {
                     android.widget.Toast.makeText(context, "Burst stopped: storage is low", android.widget.Toast.LENGTH_LONG).show()
                     break
                 }
                 val count = if (total == Int.MAX_VALUE) "$shot" else "$shot/$total"
-                burstProgress = "Burst $count · Tap shutter to stop"
+                burstProgress = "Burst $count · " + if (holdingShutter) "Release to stop" else "Tap shutter to stop"
                 shutterFlashAlpha = 0.72f
                 val dng = if (ui.rawEnabled && caps.supportsRaw) viewModel.repo.allocateRawDngFile() else null
                 val captured = suspendCancellableCoroutine<Result<CapturedPhotoResult>> { cont ->
@@ -337,6 +347,7 @@ fun CameraScreen(
         sequenceJob = null
         countdown = null
         burstProgress = null
+        holdingShutter = false
     }
 
     fun stopAndStitchPanorama() {
@@ -439,7 +450,7 @@ fun CameraScreen(
                             initialLookId = "dusk",
                             outputSize = uiState.outputSize,
                         )
-                        viewModel.openEditor(saved.id)
+                        viewModel.stopAutoMode()
                     }
                 }
             },
@@ -457,6 +468,7 @@ fun CameraScreen(
             return
         }
         if (!hasCameraPermission || uiState.isCapturing) return
+        stopBurst = false
         sequenceJob = scope.launch {
             try {
                 for (second in timerSeconds downTo 1) {
@@ -476,6 +488,29 @@ fun CameraScreen(
                 burstCount > 1 -> takeBurst(burstCount)
                 else -> performBestShotCapture()
             }
+        }
+    }
+
+    fun onShutterHold() {
+        val ui = viewModel.cameraUi.value
+        // Night, Panorama and anything already running treat a hold like a tap.
+        if (sequenceJob?.isActive == true || ui.isPanoramaMode || ui.isNightMode) {
+            onShutter()
+            return
+        }
+        if (!hasCameraPermission || ui.isCapturing || ui.isRunningProShot) return
+        if (viewModel.prefs.hapticsEnabled) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        stopBurst = false
+        holdingShutter = true
+        sequenceJob = scope.launch { takeBurst(Int.MAX_VALUE) }
+    }
+
+    fun onShutterRelease() {
+        if (holdingShutter) {
+            holdingShutter = false
+            stopBurst = true
         }
     }
 
@@ -1590,6 +1625,11 @@ fun CameraScreen(
                         showControls = false
                         onShutter()
                     },
+                    onHold = {
+                        showControls = false
+                        onShutterHold()
+                    },
+                    onRelease = { onShutterRelease() },
                 )
 
                 GlassCircle(
@@ -1638,7 +1678,14 @@ private fun VideoShutterButton(
     isCapturing: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
+    onHold: () -> Unit,
+    onRelease: () -> Unit,
 ) {
+    // The gesture block outlives recompositions, so read the latest values through state.
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentClick by rememberUpdatedState(onClick)
+    val currentHold by rememberUpdatedState(onHold)
+    val currentRelease by rememberUpdatedState(onRelease)
     val ringColor by animateColorAsState(
         targetValue = when {
             isRecordingPano -> FramedColors.FilmCrimson
@@ -1665,7 +1712,25 @@ private fun VideoShutterButton(
             .clip(CircleShape)
             .border(4.dp, ringColor, CircleShape)
             .padding(5.dp)
-            .clickable(enabled = enabled, onClick = onClick),
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        tryAwaitRelease()
+                        currentRelease()
+                    },
+                    onTap = { if (currentEnabled) currentClick() },
+                    onLongPress = { if (currentEnabled) currentHold() },
+                )
+            }
+            .semantics {
+                role = Role.Button
+                contentDescription = "Shutter"
+                if (!enabled) disabled()
+                onClick {
+                    if (currentEnabled) currentClick()
+                    true
+                }
+            },
     ) {
         if (isRecordingPano) {
             Box(

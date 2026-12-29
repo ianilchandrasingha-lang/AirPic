@@ -578,7 +578,7 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
                     panoramaFrameCount = 0,
                     panoramaAngleDeg = 0f,
                 )
-                openEditor(saved.id)
+                stopAutoMode()
             }.onFailure {
                 _cameraUi.value = _cameraUi.value.copy(
                     isStitchingPanorama = false,
