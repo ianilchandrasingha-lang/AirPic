@@ -199,6 +199,7 @@ fun CameraScreen(
     val jpegSize by controller.jpegSize.collectAsState()
     val cameraError by controller.cameraError.collectAsState()
     val recording by controller.isRecording.collectAsState()
+    val hdrBusy by viewModel.hdrBusy.collectAsState()
     var recordSeconds by remember { mutableStateOf(0) }
     val permissions = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -497,6 +498,20 @@ fun CameraScreen(
         }
     }
 
+    fun performHdrCapture() {
+        if (viewModel.hdrBusy.value) return
+        if (!caps.supportsRaw) {
+            android.widget.Toast.makeText(context, "HDR needs RAW, which this camera doesn't offer", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        if (viewModel.prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        viewModel.hdrBusy.value = true
+        viewModel.setCapturing(true)
+        shutterFlashAlpha = 0.72f
+        // Handled by the ViewModel, so leaving the screen can't strand the shot.
+        controller.captureHdr(6) { viewModel.onHdrResult(it) }
+    }
+
     fun onShutter() {
         if (viewModel.cameraUi.value.isVideoMode) {
             toggleRecording()
@@ -529,6 +544,7 @@ fun CameraScreen(
             when {
                 ui.isPanoramaMode -> Unit // Mode changed during the countdown.
                 ui.isNightMode -> performNightModeCapture()
+                ui.isHdrMode -> performHdrCapture()
                 burstCount > 1 -> takeBurst(burstCount)
                 else -> performBestShotCapture()
             }
@@ -538,7 +554,7 @@ fun CameraScreen(
     fun onShutterHold() {
         val ui = viewModel.cameraUi.value
         // Night, Panorama and anything already running treat a hold like a tap.
-        if (sequenceJob?.isActive == true || ui.isPanoramaMode || ui.isNightMode || ui.isVideoMode) {
+        if (sequenceJob?.isActive == true || ui.isPanoramaMode || ui.isNightMode || ui.isVideoMode || ui.isHdrMode) {
             onShutter()
             return
         }
@@ -662,6 +678,10 @@ fun CameraScreen(
         }
     }
 
+    LaunchedEffect(uiState.isHdrMode) {
+        controller.setHdrMode(uiState.isHdrMode)
+    }
+
     // Also restores video mode when the screen is recreated with a new controller.
     LaunchedEffect(uiState.isVideoMode) {
         controller.setVideoMode(uiState.isVideoMode)
@@ -711,6 +731,7 @@ fun CameraScreen(
     }
 
     val video = uiState.isVideoMode
+    val hdr = uiState.isHdrMode
     val busy = recording || countdown != null || burstProgress != null || uiState.isCapturing ||
         uiState.isRunningProShot || uiState.isRecordingPanorama || uiState.isStitchingPanorama
 
@@ -744,16 +765,26 @@ fun CameraScreen(
         if (missing.isNotEmpty()) permissions.launch(missing.toTypedArray())
     }
 
+    // 0 = Video, 1 = Photo, 2 = HDR, 3 = Night, 4 = Panorama
     fun selectMode(index: Int) {
         if (index == 0) {
-            if (!video) enterVideoMode()
+            if (!video) {
+                controller.setHdrMode(false)
+                enterVideoMode()
+            }
+            return
+        }
+        if (index == 2 && !caps.supportsRaw) {
+            android.widget.Toast.makeText(context, "HDR needs RAW, which this camera doesn't offer", android.widget.Toast.LENGTH_LONG).show()
             return
         }
         if (video) {
             viewModel.setVideoMode(false)
             controller.setVideoMode(false)
         }
-        selectStillMode(index - 1)
+        selectStillMode(when (index) { 3 -> 1; 4 -> 2; else -> 0 })
+        viewModel.setHdrMode(index == 2)
+        controller.setHdrMode(index == 2)
     }
 
     fun flipCamera() {
@@ -774,7 +805,7 @@ fun CameraScreen(
     }
 
     val shutterEnabled = recording || burstProgress != null ||
-        (hasCameraPermission && cameraReady && !uiState.isCapturing && !uiState.isRunningProShot && !uiState.isStitchingPanorama)
+        (hasCameraPermission && cameraReady && !(hdr && hdrBusy) && !uiState.isCapturing && !uiState.isRunningProShot && !uiState.isStitchingPanorama)
 
     // Volume buttons act like the on-screen shutter, including hold to burst.
     val volumeClick by rememberUpdatedState({ if (shutterEnabled) { showControls = false; onShutter() } })
@@ -1609,6 +1640,8 @@ fun CameraScreen(
             val hintText = when {
                 uiState.isStitchingPanorama -> "Blending seams into ${uiState.outputSize.label} panorama..."
                 uiState.isRecordingPanorama -> "Keep arrow level and tap shutter to finish"
+                hdrBusy -> "Processing HDR… you can keep the app open"
+                hdr -> "HDR · hold steady for a moment"
                 video -> if (recording) "Tap the button to stop" else "1080p video · saved to your phone's gallery"
                 uiState.isPanoramaMode -> "${uiState.outputSize.label} Panorama · Pan horizontally after tapping shutter"
                 findingHidden -> "Searching the whole photo for hidden details…"
@@ -1646,7 +1679,7 @@ fun CameraScreen(
 
             val canShoot = hasCameraPermission && cameraReady && !busy && !uiState.isPanoramaMode
             val guiding = uiState.isAutoModeOn || tracking.isActive
-            if (!video) {
+            if (!video && !hdr) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1675,8 +1708,8 @@ fun CameraScreen(
 
             Spacer(Modifier.height(10.dp))
             ModeSelector(
-                labels = listOf("VIDEO", "PHOTO", "NIGHT", "PANO"),
-                selected = if (video) 0 else if (uiState.isNightMode) 2 else if (uiState.isPanoramaMode) 3 else 1,
+                labels = listOf("VIDEO", "PHOTO", "HDR", "NIGHT", "PANO"),
+                selected = if (video) 0 else if (hdr) 2 else if (uiState.isNightMode) 3 else if (uiState.isPanoramaMode) 4 else 1,
                 enabled = !busy,
             ) { selectMode(it) }
 
@@ -1716,7 +1749,7 @@ fun CameraScreen(
                     isRecordingPano = uiState.isRecordingPanorama || recording,
                     isVideoMode = video,
                     isNightMode = uiState.isNightMode,
-                    isCapturing = uiState.isCapturing || uiState.isRunningProShot || uiState.isStitchingPanorama,
+                    isCapturing = uiState.isCapturing || uiState.isRunningProShot || uiState.isStitchingPanorama || (hdr && hdrBusy),
                     enabled = shutterEnabled,
                     onClick = {
                         showControls = false

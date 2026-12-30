@@ -127,7 +127,7 @@ internal fun ModeSelector(labels: List<String>, selected: Int, enabled: Boolean,
                     .clip(CircleShape)
                     .background(if (isSelected) Color.White.copy(alpha = 0.18f) else Color.Transparent)
                     .clickable(enabled = enabled, role = Role.Tab) { if (!isSelected) onSelect(index) }
-                    .padding(horizontal = 18.dp, vertical = 7.dp),
+                    .padding(horizontal = 13.dp, vertical = 7.dp),
             )
         }
     }

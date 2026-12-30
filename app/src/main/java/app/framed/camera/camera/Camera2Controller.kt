@@ -1,5 +1,6 @@
 package app.framed.camera.camera
 
+import java.nio.ByteOrder
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.location.Location
 import android.media.MediaRecorder
@@ -129,6 +130,20 @@ class Camera2Controller(
     private var rawReader: ImageReader? = null
     private var analysisReader: ImageReader? = null
 
+    // HDR
+    private var hdrMode = false
+    private var hdrShot: HdrShot? = null
+    private var lastExposureNs = 0L
+    private var lastIso = 0
+
+    private class HdrShot(val count: Int, val onResult: (Result<HdrBurst>) -> Unit) {
+        val frames = ArrayList<ShortArray>(count)
+        var result: TotalCaptureResult? = null
+        var lost = 0
+        var width = 0
+        var height = 0
+    }
+
     // Video
     private var videoMode = false
     private var recorder: MediaRecorder? = null
@@ -239,6 +254,139 @@ class Camera2Controller(
             closeCameraInternal()
             openCameraInternal()
         }
+    }
+
+    /** HDR shoots RAW only, so the camera session is rebuilt without the JPEG output. */
+    fun setHdrMode(enabled: Boolean) {
+        if (hdrMode == enabled) return
+        hdrMode = enabled
+        if (backgroundHandler == null) return
+        _isReady.value = false
+        backgroundHandler?.post {
+            closeCameraInternal()
+            openCameraInternal()
+        }
+    }
+
+    /** Takes [count] identical RAW frames, slightly underexposed so highlights survive. */
+    fun captureHdr(count: Int, onResult: (Result<HdrBurst>) -> Unit) {
+        val handler = backgroundHandler ?: return onResult(Result.failure(IllegalStateException("Camera is not ready")))
+        handler.post {
+            val device = cameraDevice
+            val session = captureSession
+            val surface = rawReader?.surface
+            if (!hdrMode || device == null || session == null || surface == null || hdrShot != null) {
+                onResult(Result.failure(IllegalStateException("Camera is not ready for HDR")))
+                return@post
+            }
+            val shot = HdrShot(count, onResult)
+            hdrShot = shot
+            handler.postDelayed({ if (hdrShot === shot) failHdr("HDR capture timed out") }, 15000L)
+            runCatching {
+                val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                builder.addTarget(surface)
+                applyCommonControls(builder, isStillCapture = false)
+                builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+                underexpose(builder)
+                val request = builder.build()
+                session.captureBurst(
+                    List(count) { request },
+                    object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                            if (hdrShot !== shot) return
+                            if (shot.result == null) shot.result = result
+                            finishHdrIfComplete()
+                        }
+
+                        override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, failure: CaptureFailure) {
+                            if (hdrShot !== shot) return
+                            shot.lost++
+                            finishHdrIfComplete()
+                        }
+                    },
+                    handler,
+                )
+            }.onFailure { failHdr(it.message ?: "HDR capture failed") }
+        }
+    }
+
+    private fun underexpose(builder: CaptureRequest.Builder) {
+        val caps = _capabilities.value
+        if (isManualMode && caps.supportsManualSensor) return // The person's own settings.
+        if (caps.supportsManualSensor && lastExposureNs > 0 && lastIso > 0) {
+            // One stop under what the preview chose, with a shutter fast enough to hold by hand.
+            val light = lastExposureNs.toDouble() * lastIso * 0.5
+            val longest = 33_000_000.0
+            var time = minOf(longest, light / caps.isoRange.lower)
+            val iso = (light / time).coerceIn(caps.isoRange.lower.toDouble(), caps.isoRange.upper.toDouble())
+            time = (light / iso).coerceIn(caps.exposureTimeRangeNs.lower.toDouble(), longest)
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, time.toLong())
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso.toInt())
+        } else {
+            val step = caps.evStep.takeIf { it > 0f } ?: (1f / 3f)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+            builder.set(
+                CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                (-1f / step).roundToInt().coerceIn(caps.evRange.lower, caps.evRange.upper),
+            )
+        }
+    }
+
+    private fun collectHdrFrame(image: Image) {
+        val shot = hdrShot ?: return
+        runCatching {
+            val plane = image.planes[0]
+            val width = image.width
+            val height = image.height
+            val pixels = ShortArray(width * height)
+            val buffer = plane.buffer.order(ByteOrder.nativeOrder())
+            for (row in 0 until height) {
+                buffer.position(row * plane.rowStride)
+                buffer.asShortBuffer().get(pixels, row * width, width)
+            }
+            shot.width = width
+            shot.height = height
+            shot.frames.add(pixels)
+            finishHdrIfComplete()
+        }.onFailure { failHdr("Couldn't read the RAW frame") }
+    }
+
+    private fun finishHdrIfComplete() {
+        val shot = hdrShot ?: return
+        if (shot.frames.size + shot.lost < shot.count) return
+        val result = shot.result
+        val chars = activeCharacteristics
+        if (result == null || chars == null || shot.frames.isEmpty()) return failHdr("HDR capture failed")
+        hdrShot = null
+        shot.onResult(runCatching {
+            val caps = _capabilities.value
+            HdrBurst(
+                frames = shot.frames,
+                info = rawInfo(shot.width, shot.height, chars, result),
+                zoom = (zoomRatio / lensFactor()).coerceAtLeast(1f),
+                rotationDegrees = computeJpegOrientation(),
+                isFrontCamera = isFront,
+                exif = PhotoExifMetadata(
+                    focalLengthMm = caps.focalLengthMm,
+                    focalLength35mm = (caps.focalLength35mm * zoomRatio / lensFactor()).roundToInt(),
+                    aperture = caps.aperture,
+                    exposureTimeNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                    iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
+                    cameraModel = Build.MODEL,
+                    lensLabel = "HDR · ${shot.frames.size} frames",
+                    dateTakenEpochMs = System.currentTimeMillis(),
+                ),
+            )
+        })
+        scheduleLensCheck()
+    }
+
+    private fun failHdr(message: String) {
+        val shot = hdrShot ?: return
+        hdrShot = null
+        shot.frames.clear()
+        shot.onResult(Result.failure(IllegalStateException(message)))
     }
 
     /** [onFinished] gets the recorded file, or null if nothing usable was recorded. */
@@ -466,7 +614,7 @@ class Camera2Controller(
 
     /** Full-resolution output of the main camera, or null for the standard one. */
     private fun pickOutput(): RankedCameraSensor? {
-        if (!highResolution || isFront || videoMode || wantsWide()) return null
+        if (!highResolution || isFront || videoMode || hdrMode || wantsWide()) return null
         // The maximum-resolution sensor mode can't zoom, so it is only used at 1x.
         val atOne = abs(zoomRatio - 1f) < 0.005f
         return rankedOutputs.drop(candidateIndex).firstOrNull { !it.supportsMaxResMode || atOne }
@@ -483,7 +631,7 @@ class Camera2Controller(
 
     private val lensCheck = Runnable {
         // Never switch in the middle of a shot or a recording.
-        if (cameraDevice == null || previewTexture == null || recorder != null || pendingCaptureCallback != null) return@Runnable
+        if (cameraDevice == null || previewTexture == null || recorder != null || pendingCaptureCallback != null || hdrShot != null) return@Runnable
         val output = pickOutput()
         if (output != activeOutput || activeCameraId != (output?.cameraId ?: targetCameraId())) configureSelectedOutput()
     }
@@ -1044,7 +1192,7 @@ class Camera2Controller(
         // Optional RAW_SENSOR DNG surface
         rawReader?.close()
         rawReader = null
-        if (rawModeRequested && caps.supportsRaw) {
+        if ((rawModeRequested || hdrMode) && caps.supportsRaw) {
             val rawSizes = rawMap?.getOutputSizes(ImageFormat.RAW_SENSOR).orEmpty()
             val bestRaw = rawSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
             if (bestRaw != null) {
@@ -1052,10 +1200,15 @@ class Camera2Controller(
                     bestRaw.width,
                     bestRaw.height,
                     ImageFormat.RAW_SENSOR,
-                    2,
+                    if (hdrMode) 8 else 2,
                 ).apply {
                     setOnImageAvailableListener({ reader ->
                         if (generation != sessionGeneration) return@setOnImageAvailableListener
+                        if (hdrMode) {
+                            // Every frame counts, and each is copied out at once to free the buffer.
+                            reader.acquireNextImage()?.use { collectHdrFrame(it) }
+                            return@setOnImageAvailableListener
+                        }
                         val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                         pendingRawImage?.close()
                         pendingRawImage = image
@@ -1068,7 +1221,8 @@ class Camera2Controller(
         val surfaces = buildList {
             previewSurface?.let { add(it) }
             analysisReader?.surface?.let { add(it) }
-            jpegReader?.surface?.let { add(it) }
+            // Preview + analysis + RAW is a combination every RAW camera must support.
+            if (!hdrMode || rawReader == null) jpegReader?.surface?.let { add(it) }
             rawReader?.surface?.let { add(it) }
         }
 
@@ -1315,6 +1469,8 @@ class Camera2Controller(
                 val crop = result.get(CaptureResult.SCALER_CROP_REGION)
                 if (sensor != null && crop != null && crop.width() > 0) sensor.width().toFloat() / crop.width() else zoomRatio
             }
+            result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposureNs = it }
+            result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
             val shutter = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _telemetry.value.shutterNs
             val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: _telemetry.value.iso
             val aperture = result.get(CaptureResult.LENS_APERTURE) ?: _capabilities.value.aperture
@@ -1427,6 +1583,7 @@ class Camera2Controller(
 
     private fun closeCameraInternal() {
         finishRecording()
+        failHdr("Camera closed during HDR capture")
         sessionGeneration++
         _jpegSize.value = null
         try {

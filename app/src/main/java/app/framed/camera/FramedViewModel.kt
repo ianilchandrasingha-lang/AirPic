@@ -1,5 +1,8 @@
 package app.framed.camera
 
+import androidx.exifinterface.media.ExifInterface
+import app.framed.camera.hdr.HdrPipeline
+import app.framed.camera.camera.HdrBurst
 import app.framed.camera.data.VideoStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.SendChannel
@@ -61,6 +64,7 @@ data class CameraUiState(
     val autoCatchBestShot: Boolean = false,
     val gridMode: GridOverlayMode = GridOverlayMode.RULE_OF_THIRDS,
     val isVideoMode: Boolean = false,
+    val isHdrMode: Boolean = false,
     val isNightMode: Boolean = false,
     val nightCaptureProgress: String? = null,
     val isPanoramaMode: Boolean = false,
@@ -539,6 +543,7 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
         if (enabled) stopAutoMode()
         _cameraUi.value = _cameraUi.value.copy(
             isVideoMode = enabled,
+            isHdrMode = false,
             isNightMode = if (enabled) false else _cameraUi.value.isNightMode,
             isPanoramaMode = if (enabled) false else _cameraUi.value.isPanoramaMode,
             showPosePicker = false,
@@ -546,6 +551,87 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
             isDrawingYourFrame = false,
             activePose = if (enabled) null else _cameraUi.value.activePose,
         )
+    }
+
+    fun setHdrMode(enabled: Boolean) {
+        if (enabled) stopAutoMode()
+        _cameraUi.value = _cameraUi.value.copy(
+            isHdrMode = enabled,
+            showPosePicker = false,
+            showManualControls = false,
+            isDrawingYourFrame = false,
+            activePose = if (enabled) null else _cameraUi.value.activePose,
+        )
+    }
+
+    /** True while an HDR shot is captured or developed; only one is held in memory at a time. */
+    val hdrBusy = MutableStateFlow(false)
+
+    /** Called from the camera thread once the frames are in, or the capture has failed. */
+    fun onHdrResult(result: Result<HdrBurst>) {
+        viewModelScope.launch {
+            setCapturing(false)
+            result.onSuccess { developHdr(it) }.onFailure {
+                hdrBusy.value = false
+                android.widget.Toast.makeText(app, it.message ?: "HDR capture failed", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    /** Develops an HDR burst in the background and files it in the library. */
+    private fun developHdr(burst: HdrBurst) {
+        val ui = _cameraUi.value
+        viewModelScope.launch {
+            var note = "HDR photo saved to Library"
+            try {
+                val jpeg = withContext(Dispatchers.Default) { renderHdr(burst) }
+                repo.saveCapturedPhoto(
+                    jpegBytes = jpeg,
+                    dngFile = null,
+                    exif = burst.exif,
+                    aspectRatio = ui.aspectRatio,
+                    isFrontCamera = burst.isFrontCamera,
+                    initialLookId = "raw",
+                    frameEnabled = ui.frameEnabled,
+                    outputSize = ui.outputSize,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) { // Includes running out of memory.
+                note = "HDR processing failed"
+            } finally {
+                hdrBusy.value = false
+            }
+            android.widget.Toast.makeText(app, note, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun renderHdr(burst: HdrBurst): ByteArray {
+        val crop = HdrPipeline.centerCrop(burst.info, burst.zoom)
+        val bitmap = Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
+        val file = java.io.File(app.cacheDir, "hdr.jpg")
+        try {
+            HdrPipeline.process(burst.frames, burst.info, crop) { y, rows, argb ->
+                bitmap.setPixels(argb, 0, crop.width, 0, y, crop.width, rows)
+            }
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 97, it)) }
+            ExifInterface(file).apply {
+                setAttribute(
+                    ExifInterface.TAG_ORIENTATION,
+                    when (burst.rotationDegrees) {
+                        90 -> ExifInterface.ORIENTATION_ROTATE_90
+                        180 -> ExifInterface.ORIENTATION_ROTATE_180
+                        270 -> ExifInterface.ORIENTATION_ROTATE_270
+                        else -> ExifInterface.ORIENTATION_NORMAL
+                    }.toString(),
+                )
+                saveAttributes()
+            }
+            return file.readBytes()
+        } finally {
+            bitmap.recycle()
+            file.delete()
+        }
     }
 
     fun toggleTorch(): FlashMode {
