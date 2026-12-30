@@ -681,6 +681,13 @@ fun CameraScreen(
     LaunchedEffect(uiState.isHdrMode) {
         controller.setHdrMode(uiState.isHdrMode)
     }
+    // RAW comes from the main sensor, so HDR can't offer the wider view.
+    LaunchedEffect(uiState.isHdrMode, currentZoomState) {
+        if (uiState.isHdrMode && currentZoomState < 1f) {
+            currentZoomState = 1f
+            controller.setZoomRatio(1f)
+        }
+    }
 
     // Also restores video mode when the screen is recreated with a new controller.
     LaunchedEffect(uiState.isVideoMode) {
@@ -1482,7 +1489,7 @@ fun CameraScreen(
                     ) {
                         ZoomPill(
                             zoom = currentZoomState,
-                            minZoom = caps.minZoom,
+                            minZoom = if (hdr) maxOf(1f, caps.minZoom) else caps.minZoom,
                             maxZoom = if (uiState.isAutoModeOn) minOf(3f, caps.maxZoom) else caps.maxZoom,
                         ) {
                             currentZoomState = it
