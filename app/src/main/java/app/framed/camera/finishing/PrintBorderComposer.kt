@@ -365,12 +365,13 @@ object PrintBorderComposer {
 
             val lat = exif?.latitude
             val lon = exif?.longitude
-            if (lat != null && lon != null) {
+            if (exif != null) {
                 // A missing tag must not fail the save.
                 runCatching {
                     resolver.openFileDescriptor(uri, "rw")?.use { fd ->
                         ExifInterface(fd.fileDescriptor).apply {
-                            setLatLong(lat, lon)
+                            setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, app.framed.camera.data.Gallery.exifDate(exif.dateTakenEpochMs))
+                            if (lat != null && lon != null) setLatLong(lat, lon)
                             saveAttributes()
                         }
                     }

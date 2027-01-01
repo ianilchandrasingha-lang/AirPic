@@ -648,7 +648,7 @@ fun FilmLabEditorScreen(
             titleContentColor = Color.White,
             textContentColor = Color.White.copy(alpha = 0.72f),
             title = { Text("Delete photo?") },
-            text = { Text("This removes the exposure from the AirPic library. Any prints already saved to your gallery stay intact.") },
+            text = { Text("This closes the photo in AirPic. Copies already in your gallery are not deleted.") },
             confirmButton = {
                 TextButton(
                     onClick = {

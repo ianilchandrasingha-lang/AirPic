@@ -1,5 +1,8 @@
 package app.framed.camera
 
+import androidx.core.content.IntentCompat
+import android.net.Uri
+import android.content.Intent
 import androidx.activity.viewModels
 import android.view.KeyEvent
 import android.Manifest
@@ -22,7 +25,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.framed.camera.ui.camera.CameraScreen
 import app.framed.camera.ui.editor.FilmLabEditorScreen
-import app.framed.camera.ui.library.LibraryScreen
 import app.framed.camera.ui.settings.SettingsScreen
 import app.framed.camera.ui.theme.FramedTheme
 
@@ -53,12 +55,28 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    /** "Edit in AirPic" or "Share to AirPic" from Google Photos and other apps. */
+    private fun openFrom(intent: Intent) {
+        val uri = when (intent.action) {
+            Intent.ACTION_EDIT -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            else -> null
+        } ?: return
+        model.importPhotoFromPicker(uri, fromAnotherApp = true)
+    }
+
+    private fun closeEditor(vm: FramedViewModel) {
+        if (vm.editingForAnotherApp) finish() else vm.navigateToCamera()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+
+        if (savedInstanceState == null) openFrom(intent)
 
         setContent {
             FramedTheme {
@@ -94,8 +112,7 @@ class MainActivity : ComponentActivity() {
 
                 BackHandler(enabled = screen !is FramedScreen.Camera) {
                     when (screen) {
-                        is FramedScreen.Editor -> vm.persistCurrentEditorChanges { vm.navigateToLibrary() }
-                        is FramedScreen.Library -> vm.navigateToCamera()
+                        is FramedScreen.Editor -> vm.persistCurrentEditorChanges { closeEditor(vm) }
                         is FramedScreen.Settings -> vm.navigateToCamera()
                         is FramedScreen.Camera -> Unit
                     }
@@ -111,13 +128,7 @@ class MainActivity : ComponentActivity() {
 
                     is FramedScreen.Editor -> FilmLabEditorScreen(
                         viewModel = vm,
-                        onBack = { vm.navigateToLibrary() },
-                    )
-
-                    is FramedScreen.Library -> LibraryScreen(
-                        viewModel = vm,
-                        onBackToCamera = { vm.navigateToCamera() },
-                        onImportPhoto = ::launchPhotoImport,
+                        onBack = { closeEditor(vm) },
                     )
 
                     is FramedScreen.Settings -> SettingsScreen(

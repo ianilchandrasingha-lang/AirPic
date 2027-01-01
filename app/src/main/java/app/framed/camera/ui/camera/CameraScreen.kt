@@ -1,5 +1,6 @@
 package app.framed.camera.ui.camera
 
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import app.framed.camera.VolumeShutter
 import app.framed.camera.data.LocationTagger
@@ -146,7 +147,6 @@ import app.framed.camera.model.FlashMode
 import app.framed.camera.model.GridOverlayMode
 import app.framed.camera.ui.theme.FramedColors
 import app.framed.camera.ui.theme.FramedMono
-import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -182,7 +182,7 @@ fun CameraScreen(
     val uiState by viewModel.cameraUi.collectAsState()
     val tracking by viewModel.tracking.collectAsState()
     var findingHidden by remember { mutableStateOf(false) }
-    val projects by viewModel.projects.collectAsState()
+    val latestUri by app.framed.camera.data.Gallery.latest.collectAsState()
 
     val orientationTracker = remember { DeviceOrientationTracker(context) }
     val orientation by orientationTracker.state.collectAsState()
@@ -289,7 +289,7 @@ fun CameraScreen(
                     }
                     viewModel.stopAutoMode()
                     if (hiddenShot && saved.recipe.finish.hiddenCrop != null) {
-                        android.widget.Toast.makeText(context, "Hidden Shot saved to Library", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(context, "Hidden Shot saved to your gallery", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -313,7 +313,7 @@ fun CameraScreen(
         val appContext = context.applicationContext
         val queue = viewModel.startBurstSaver { saved, failed ->
             if (saved > 0 || failed > 0) {
-                val note = "Saved $saved shots to Library" + if (failed > 0) " · $failed failed" else ""
+                val note = "Saved $saved shots to your gallery" + if (failed > 0) " · $failed failed" else ""
                 android.widget.Toast.makeText(appContext, note, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
@@ -1731,20 +1731,29 @@ fun CameraScreen(
                     modifier = Modifier
                         .size(52.dp)
                         .liquidGlass(RoundedCornerShape(16.dp))
-                        .clickable { viewModel.navigateToLibrary() },
+                        .clickable { app.framed.camera.data.Gallery.open(context) },
                 ) {
-                        val latest = projects.firstOrNull()
-                        if (latest != null && File(latest.thumbnailPath).exists()) {
-                            AsyncImage(
-                                model = File(latest.thumbnailPath),
-                                contentDescription = "Library",
+                        val resolver = context.contentResolver
+                        val preview by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, latestUri) {
+                            val uri = latestUri
+                            value = if (uri == null || android.os.Build.VERSION.SDK_INT < 29) null else {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching { resolver.loadThumbnail(uri, android.util.Size(256, 256), null) }.getOrNull()
+                                }
+                            }
+                        }
+                        val image = preview
+                        if (image != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = image.asImageBitmap(),
+                                contentDescription = "Google Photos",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.PhotoLibrary,
-                                contentDescription = "Library",
+                                contentDescription = "Google Photos",
                                 tint = Color.White.copy(alpha = 0.6f),
                                 modifier = Modifier.size(20.dp),
                             )

@@ -234,6 +234,51 @@ class PhotoRepository(
         prefs.edit().putBoolean("full_size_default", true).apply()
     }
 
+    /**
+     * Moves waiting shots into the phone's gallery. Shots are written to the database first, so one
+     * that fails, or is interrupted by the app closing, is tried again later.
+     *
+     * Photos from before the library was removed (older than [movedAt]) are copied, and their
+     * private originals are kept. Newer ones are deleted here once the gallery has them.
+     */
+    suspend fun publishToGallery(movedAt: Long) = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences("airpic_gallery", Context.MODE_PRIVATE)
+        dao.observeAll().first().sortedBy { it.createdAtEpochMs }.forEach { entity ->
+            val project = runCatching { entity.toDomain() }.getOrNull() ?: return@forEach
+            val old = project.createdAtEpochMs < movedAt
+            val copiedKey = "copied_" + project.id
+            if (old && prefs.getBoolean(copiedKey, false)) return@forEach
+            // An imported photo is already in the gallery unless it was edited here.
+            if (project.isImported && !(old && project.recipe.hasEdits())) return@forEach
+            try {
+                Gallery.publishPhoto(context, project)
+                val rawDone = runCatching { Gallery.publishRaw(context, project) }.isSuccess
+                if (old) {
+                    prefs.edit().putBoolean(copiedKey, true).apply()
+                } else {
+                    File(project.originalPath).delete()
+                    File(project.thumbnailPath).delete()
+                    if (rawDone) project.rawDngPath?.let { File(it).delete() }
+                    dao.deleteById(project.id)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.w("AirPic", "Could not add a photo to the gallery", e)
+            }
+        }
+    }
+
+    /** Working copies left over from earlier editing sessions. */
+    suspend fun clearOldImports(movedAt: Long, startedAt: Long) = withContext(Dispatchers.IO) {
+        dao.observeAll().first()
+            .filter { it.isImported && it.createdAtEpochMs >= movedAt && it.createdAtEpochMs < startedAt }
+            .forEach { deleteProject(it.id) }
+    }
+
+    /** Emits whenever a photo is added or removed. */
+    fun changes(): Flow<Int> = dao.observeAll().map { it.size }
+
     suspend fun deleteProject(projectId: String) = withContext(Dispatchers.IO) {
         val existing = dao.getById(projectId) ?: return@withContext
         File(existing.originalPath).delete()

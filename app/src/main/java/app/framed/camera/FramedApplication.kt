@@ -1,5 +1,7 @@
 package app.framed.camera
 
+import kotlinx.coroutines.flow.conflate
+import app.framed.camera.data.Gallery
 import kotlinx.coroutines.launch
 import android.app.Application
 import androidx.room.Room
@@ -28,9 +30,18 @@ class FramedApplication : Application() {
         ).build()
         photoRepository = PhotoRepository(applicationContext, database.photoProjectDao())
         clearOldTempFiles()
+        Gallery.load(this)
+        val startedAt = System.currentTimeMillis()
+        val prefs = getSharedPreferences("airpic_gallery", MODE_PRIVATE)
+        if (!prefs.contains("moved_at")) prefs.edit().putLong("moved_at", startedAt).apply()
+        val movedAt = prefs.getLong("moved_at", startedAt)
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             runCatching { photoRepository.removeAutoLooks() }
             runCatching { photoRepository.useFullSize() }
+            runCatching { photoRepository.clearOldImports(movedAt, startedAt) }
+            photoRepository.changes().conflate().collect {
+                runCatching { photoRepository.publishToGallery(movedAt) }
+            }
         }
     }
 

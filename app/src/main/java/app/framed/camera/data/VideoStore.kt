@@ -28,6 +28,7 @@ object VideoStore {
                 values.clear()
                 values.put(MediaStore.Video.Media.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
+                Gallery.remember(context, uri)
             } catch (e: Exception) {
                 resolver.delete(uri, null, null)
                 throw e

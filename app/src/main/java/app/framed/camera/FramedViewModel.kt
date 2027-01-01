@@ -7,7 +7,6 @@ import app.framed.camera.data.VideoStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.channels.Channel
-import app.framed.camera.ui.library.LibraryState
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
@@ -51,7 +50,6 @@ import kotlinx.coroutines.withContext
 sealed interface FramedScreen {
     data object Camera : FramedScreen
     data class Editor(val projectId: String) : FramedScreen
-    data object Library : FramedScreen
     data object Settings : FramedScreen
 }
 
@@ -122,9 +120,6 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
     private val _screen = MutableStateFlow<FramedScreen>(FramedScreen.Camera)
     val screen: StateFlow<FramedScreen> = _screen.asStateFlow()
 
-    val projects: StateFlow<List<PhotoProject>> = repo.observeProjects()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     private val _cameraUi = MutableStateFlow(
         CameraUiState(
             rawEnabled = prefs.rawCaptureEnabled,
@@ -147,8 +142,6 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
     private var editorJob: Job? = null
 
     // ── Navigation ──
-
-    val library by lazy { LibraryState(app, repo, viewModelScope) }
 
     /** Set by the camera screen so the volume buttons can drive the shutter. */
     var volumeShutter: VolumeShutter? = null
@@ -179,11 +172,6 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
 
     fun navigateToCamera() {
         _screen.value = FramedScreen.Camera
-    }
-
-    fun navigateToLibrary() {
-        stopAutoMode()
-        _screen.value = FramedScreen.Library
     }
 
     fun navigateToSettings() {
@@ -582,7 +570,7 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
     private fun developHdr(burst: HdrBurst) {
         val ui = _cameraUi.value
         viewModelScope.launch {
-            var note = "HDR photo saved to Library"
+            var note = "HDR photo saved to your gallery"
             try {
                 val jpeg = withContext(Dispatchers.Default) { renderHdr(burst) }
                 repo.saveCapturedPhoto(
@@ -819,10 +807,18 @@ class FramedViewModel(application: Application) : AndroidViewModel(application) 
         _cameraUi.value = _cameraUi.value.copy(isCapturing = capturing)
     }
 
-    fun importPhotoFromPicker(uri: Uri) {
+    /** True while editing a photo another app sent here, so Back returns to that app. */
+    var editingForAnotherApp = false
+
+    fun importPhotoFromPicker(uri: Uri, fromAnotherApp: Boolean = false) {
         viewModelScope.launch {
-            val project = repo.importFromUri(uri)
-            if (project != null) openEditor(project.id)
+            val project = runCatching { repo.importFromUri(uri) }.getOrNull()
+            if (project != null) {
+                editingForAnotherApp = fromAnotherApp
+                openEditor(project.id)
+            } else {
+                android.widget.Toast.makeText(app, "Couldn't open that photo", android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
